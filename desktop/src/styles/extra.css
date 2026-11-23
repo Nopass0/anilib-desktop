@@ -1,0 +1,378 @@
+/* ═════════ secondary windows ═════════ */
+html[data-window="pip"] body,
+html[data-window="pip"] #root {
+  background: #000;
+}
+html[data-window="dim"],
+html[data-window="dim"] body,
+html[data-window="dim"] #root {
+  background: transparent !important;
+}
+.dim-screen {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  animation: fade-in 500ms var(--ease);
+}
+.pip {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  overflow: hidden;
+}
+.pip video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.pip-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.7), transparent);
+  color: #fff;
+  opacity: 0;
+  transition: opacity var(--t-med);
+}
+.pip:hover .pip-bar,
+.pip:hover .pip-seek {
+  opacity: 1;
+}
+.pip-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+}
+.pip-seek {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 6px;
+  width: calc(100% - 20px) !important;
+  opacity: 0;
+  transition: opacity var(--t-med);
+}
+
+/* ═════════ lights off ═════════ */
+.lights-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  background: #000;
+  animation: lights-in 600ms var(--ease) both;
+  cursor: pointer;
+}
+@keyframes lights-in {
+  from {
+    opacity: 0;
+  }
+}
+.watch2.lights-off .player-wrap {
+  position: relative;
+  z-index: 50;
+}
+
+/* ═════════ audio panel ═════════ */
+.audio-panel {
+  display: grid;
+  gap: 16px;
+}
+.eq {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 6px;
+  padding: 12px 8px 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--glass-line);
+  transition: opacity var(--t-med);
+}
+.eq.off {
+  opacity: 0.45;
+}
+.eq-band {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.eq-slider {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 18px !important;
+  height: 120px !important;
+}
+.eq-slider::-webkit-slider-runnable-track {
+  width: 4px !important;
+  height: 100% !important;
+  background: linear-gradient(0deg, var(--accent) 0, var(--accent-2) var(--fill), rgba(255, 255, 255, 0.1) var(--fill)) !important;
+}
+.eq-slider::-webkit-slider-thumb {
+  margin-top: 0 !important;
+  margin-left: -5px;
+}
+.eq-val {
+  font: 600 10.5px var(--mono);
+  color: var(--text-2);
+}
+.eq-freq {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+/* ═════════ seek preview ═════════ */
+.seek-tip.with-preview {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 9px;
+  background: rgba(10, 10, 12, 0.72);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.seek-preview {
+  width: 192px;
+  height: 108px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  opacity: 0.4;
+  transition: opacity 180ms var(--ease);
+}
+.seek-preview.ready {
+  opacity: 1;
+}
+
+/* ═════════ cards: sizes, 3D tilt, sheen, richer entrance ═════════ */
+html[data-cards="s"] {
+  --card-min: 128px;
+}
+html[data-cards="m"] {
+  --card-min: 164px;
+}
+html[data-cards="l"] {
+  --card-min: 204px;
+}
+html[data-cards="xl"] {
+  --card-min: 248px;
+}
+.grid {
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min, 164px), 1fr)) !important;
+}
+.scroller {
+  grid-auto-columns: var(--card-min, 164px) !important;
+}
+.card {
+  animation: card-in2 700ms var(--ease) both;
+}
+@keyframes card-in2 {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.95);
+    filter: blur(10px);
+  }
+}
+.card-cover {
+  border-radius: 12px !important;
+  transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(var(--lift, 0px));
+  transition: transform 600ms var(--ease) !important;
+  will-change: transform;
+}
+.card:hover .card-cover {
+  --lift: -4px;
+  transition: transform 140ms linear !important;
+}
+.card-cover::after {
+  background: linear-gradient(180deg, transparent 62%, rgba(0, 0, 0, 0.6) 100%) !important;
+}
+.card-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: radial-gradient(circle at var(--mx, 50%) var(--my, 0%), rgba(255, 255, 255, 0.24), transparent 46%);
+  mix-blend-mode: soft-light;
+  opacity: 0;
+  transition: opacity 400ms var(--ease);
+}
+.card:hover .card-sheen {
+  opacity: 1;
+}
+.card-title {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+.card-title::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 400ms var(--ease);
+  opacity: 0.5;
+}
+.card:hover .card-title::after {
+  transform: scaleX(1);
+}
+html[data-motion="reduced"] .card,
+html[data-motion="reduced"] .card-cover {
+  animation: none !important;
+  transform: none !important;
+}
+html[data-motion="calm"] .card {
+  animation-duration: 300ms;
+}
+
+/* ═════════ title page ═════════ */
+.hero {
+  grid-template-columns: clamp(200px, 15vw, 320px) 1fr !important;
+  gap: clamp(22px, 2vw, 40px) !important;
+  padding: clamp(20px, 2vw, 36px) !important;
+  border-radius: 18px !important;
+}
+.hero-cover {
+  width: 100% !important;
+  border-radius: 14px !important;
+}
+.hero-title {
+  font: 700 clamp(26px, 2.3vw, 46px) / 1.1 var(--font-display) !important;
+  letter-spacing: -0.03em;
+  margin: 2px 0 !important;
+  user-select: text;
+}
+.hero-alt {
+  font-size: clamp(13px, 0.9vw, 17px);
+  color: var(--text-2);
+  user-select: text;
+}
+.hero .desc {
+  font-size: clamp(13px, 0.85vw, 16px);
+  max-width: 1100px;
+  line-height: 1.7;
+  cursor: default;
+}
+.desc-toggle {
+  justify-self: start;
+  align-self: start;
+}
+.season-bar {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--glass-line);
+  max-width: 720px;
+  animation: rise-in var(--t-med) var(--ease);
+}
+
+/* ═════════ wide screens ═════════ */
+.page-inner {
+  max-width: 2200px !important;
+}
+@media (min-width: 1900px) {
+  .page {
+    padding: 22px 32px 56px 14px;
+  }
+}
+
+/* ═════════ subtitles overlay ═════════ */
+.subs {
+  position: absolute;
+  z-index: 3;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  pointer-events: none;
+  text-align: center;
+  padding: 0 6%;
+}
+.sub-cue {
+  display: grid;
+  justify-items: center;
+}
+.sub-line {
+  font: var(--sub-weight) var(--sub-size) / 1.25 var(--font-display);
+  color: var(--sub-color);
+  letter-spacing: 0.005em;
+  padding: 0.06em 0.4em;
+  border-radius: 0.3em;
+  user-select: text;
+}
+.subs-shadow .sub-line,
+.subs-none .sub-line {
+  -webkit-text-stroke: 0.06em rgba(0, 0, 0, 0.85);
+  paint-order: stroke fill;
+  text-shadow: 0 0.06em 0.25em rgba(0, 0, 0, 0.7);
+}
+.subs-box .sub-line {
+  background: rgba(0, 0, 0, 0.62);
+}
+.subs-glass .sub-line {
+  background: rgba(20, 20, 24, 0.42);
+  backdrop-filter: blur(14px) saturate(1.4);
+}
+.sub-line .w {
+  transition: color 120ms linear, text-shadow 160ms linear;
+}
+.sub-line .w.cur {
+  color: var(--sub-hl);
+  text-shadow: 0 0 0.5em color-mix(in srgb, var(--sub-hl) 60%, transparent);
+}
+.subs-anim-fade .sub-cue {
+  animation: sub-fade 180ms var(--ease) both;
+}
+.subs-anim-pop .sub-cue {
+  animation: sub-pop 220ms var(--ease-spring) both;
+}
+.subs-anim-slide .sub-cue {
+  animation: sub-slide 220ms var(--ease) both;
+}
+.subs-anim-blur .sub-cue {
+  animation: sub-blur 260ms var(--ease) both;
+}
+@keyframes sub-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sub-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+}
+@keyframes sub-slide {
+  from {
+    opacity: 0;
+    transform: translateY(0.6em);
+  }
+}
+@keyframes sub-blur {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+  }
+}
+.sub-line .w.todo {
+  opacity: 0;
+}
+.sub-line .w.done,
+.sub-line .w.cur {
+  opacity: 1;
+  transition: opacity 120ms linear, color 120ms linear, text-shadow 160ms linear;
+}

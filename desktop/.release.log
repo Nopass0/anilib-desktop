@@ -1,0 +1,65 @@
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `npm run build`
+
+> anilib-desktop@0.2.0 build
+> tsc --noEmit && vite build
+
+[36mvite v8.3.6 [32mbuilding client environment for production...[36m[39m
+transforming...
+✓ 2200 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                              0.61 kB │ gzip:   0.33 kB
+dist/assets/onest-cyrillic-ext-wght-normal-DOFToQv1.woff2   10.54 kB
+dist/assets/onest-vietnamese-wght-normal-BBxOatbv.woff2     12.40 kB
+dist/assets/onest-cyrillic-wght-normal-DayYxulF.woff2       15.86 kB
+dist/assets/onest-symbols-wght-normal-DxQzqQfC.woff2        18.16 kB
+dist/assets/onest-math-wght-normal-Bl4ZGkZl.woff2           25.48 kB
+dist/assets/onest-latin-ext-wght-normal-QAhDxQuo.woff2      28.45 kB
+dist/assets/onest-latin-wght-normal-Dun_Rd-l.woff2          33.76 kB
+dist/assets/index-DsSgUZYy.css                              90.09 kB │ gzip:  19.97 kB
+dist/assets/flame-NlNroCFO.js                                0.22 kB │ gzip:   0.19 kB
+dist/assets/rotate-ccw-CwC0HfiH.js                           0.22 kB │ gzip:   0.20 kB
+dist/assets/captions-BxqUTA8g.js                             0.26 kB │ gzip:   0.22 kB
+dist/assets/ellipsis-CxXR44iq.js                             0.28 kB │ gzip:   0.19 kB
+dist/assets/dist-js-C2h78s9o.js                              0.30 kB │ gzip:   0.20 kB
+dist/assets/cloud-off-ByoEFLUe.js                            0.32 kB │ gzip:   0.24 kB
+dist/assets/languages-CQuaODOf.js                            0.34 kB │ gzip:   0.23 kB
+dist/assets/hard-drive-WvXHTeW2.js                           0.41 kB │ gzip:   0.27 kB
+dist/assets/Slider-CDSy1b7E.js                               0.58 kB │ gzip:   0.35 kB
+dist/assets/tv-CHgyXMMx.js                                   0.59 kB │ gzip:   0.31 kB
+dist/assets/sparkles-y0tm9dcv.js                             0.96 kB │ gzip:   0.48 kB
+dist/assets/useInfiniteQuery-7iQguips.js                     1.11 kB │ gzip:   0.46 kB
+dist/assets/events-Bsd6vgKS.js                               1.36 kB │ gzip:   0.64 kB
+dist/assets/ClipsPage-jauLAypq.js                            1.73 kB │ gzip:   0.86 kB
+dist/assets/player-BqgPTie5.js                               2.11 kB │ gzip:   1.05 kB
+dist/assets/AnimeCard-9xQCtMkl.js                            2.86 kB │ gzip:   1.40 kB
+dist/assets/MomentsPage-ejAlW8to.js                          3.13 kB │ gzip:   1.49 kB
+dist/assets/ClipViews-CHPcFuMU.js                            3.33 kB │ gzip:   1.50 kB
+dist/assets/DownloadsPage-CSx-RbdE.js                        4.29 kB │ gzip:   1.76 kB
+dist/assets/ListsPage-RvDj9CZv.js                            4.38 kB │ gzip:   2.02 kB
+dist/assets/thumbs-5KJw738M.js                               6.27 kB │ gzip:   3.02 kB
+dist/assets/CatalogPage-BAb6dUnK.js                          7.27 kB │ gzip:   2.89 kB
+dist/assets/StatsPage-DZWXEOxr.js                            9.02 kB │ gzip:   3.50 kB
+dist/assets/HomePage-D5H1ra3X.js                            11.22 kB │ gzip:   4.05 kB
+dist/assets/TitlePage-BEeS156I.js                           15.66 kB │ gzip:   5.24 kB
+dist/assets/SettingsPage-CGt4kt4Q.js                        29.06 kB │ gzip:   9.02 kB
+dist/assets/ui-BFAGuBp9.js                                  82.50 kB │ gzip:  28.41 kB
+dist/assets/WatchPage-sp-9UWQz.js                          100.70 kB │ gzip:  33.52 kB
+dist/assets/index-D_UyZkP6.js                              318.50 kB │ gzip: 101.16 kB
+
+[32m✓ built in 1.68s[39m
+   Compiling anilib-desktop v0.2.0 (C:\Projects\anilib\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 11m 27s
+       Built application at: C:\Projects\anilib\desktop\src-tauri\target\release\anilib-desktop.exe
+        Info Patching C:\Projects\anilib\desktop\src-tauri\target\release\anilib-desktop.exe with bundle type information: nsis
+        Info Target: x64
+     Running makensis to produce C:\Projects\anilib\desktop\src-tauri\target\release\bundle\nsis\AniLib_0.2.0_x64-setup.exe
+        Info Patching C:\Projects\anilib\desktop\src-tauri\target\release\anilib-desktop.exe with bundle type information: msi
+        Info Target: x64
+     Running candle for "C:\\Projects\\anilib\\desktop\\src-tauri\\target\\release\\wix\\x64\\main.wxs"
+     Running light to produce C:\Projects\anilib\desktop\src-tauri\target\release\bundle\msi\AniLib_0.2.0_x64_en-US.msi
+    Finished 2 bundles at:
+        C:\Projects\anilib\desktop\src-tauri\target\release\bundle\nsis\AniLib_0.2.0_x64-setup.exe (5.53 MiB)
+        C:\Projects\anilib\desktop\src-tauri\target\release\bundle\msi\AniLib_0.2.0_x64_en-US.msi (8.16 MiB)
+

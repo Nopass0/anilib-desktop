@@ -1,0 +1,323 @@
+/* ── statistics page ── */
+.stat-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  gap: 12px;
+}
+.stat-kpi {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto auto;
+  column-gap: 10px;
+  row-gap: 2px;
+  padding: 14px 16px;
+  border-radius: var(--r-lg);
+  animation: rise-in var(--t-slow) var(--ease) both;
+}
+.stat-kpi-icon {
+  grid-row: 1 / span 3;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.stat-kpi-label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.stat-kpi-value {
+  font-size: 20px;
+  white-space: nowrap;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.stat-kpi-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.stat-card {
+  padding: 16px 18px;
+  border-radius: var(--r-lg);
+}
+.stat-card .section-head {
+  margin-bottom: 12px;
+}
+.stat-split {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: 14px;
+}
+@media (max-width: 1100px) {
+  .stat-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* heatmap */
+.heatmap-wrap {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.heatmap-days {
+  display: grid;
+  grid-template-rows: repeat(7, 14px);
+  gap: 3px;
+  padding-top: 19px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--text-3);
+}
+.heatmap {
+  display: flex;
+  gap: 3px;
+}
+.heatmap-col {
+  display: grid;
+  grid-template-rows: 16px repeat(7, 14px);
+  gap: 3px;
+}
+.heatmap-month {
+  font-size: 10px;
+  color: var(--text-3);
+  white-space: nowrap;
+  width: 14px;
+  overflow: visible;
+}
+.heat {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--line);
+  transition: transform var(--t-fast) var(--ease);
+}
+.heat:hover {
+  transform: scale(1.25);
+}
+.heat.future {
+  opacity: 0.25;
+}
+.heat-1 {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.heat-2 {
+  background: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.heat-3 {
+  background: color-mix(in srgb, var(--accent) 75%, transparent);
+}
+.heat-4 {
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.heat-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+  font-size: 11px;
+  margin-top: 10px;
+}
+.heat-legend .heat {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+}
+
+/* bars */
+.stat-bars {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  height: 150px;
+}
+.stat-bar {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.stat-bar i {
+  display: block;
+  width: 100%;
+  max-width: 28px;
+  border-radius: 5px 5px 2px 2px;
+  background: var(--grad);
+  opacity: 0.85;
+  transform-origin: bottom;
+  animation: grow-y var(--t-slow) var(--ease) both;
+}
+.stat-bar:hover i {
+  opacity: 1;
+}
+.stat-bar span {
+  font-size: 10.5px;
+  color: var(--text-3);
+  height: 12px;
+}
+
+/* top titles */
+.stat-top {
+  display: grid;
+  gap: 4px;
+}
+.stat-top-row {
+  display: grid;
+  grid-template-columns: 26px 40px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.stat-top-row:hover {
+  background: var(--hover);
+}
+.stat-rank {
+  font-weight: 750;
+  color: var(--text-3);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.stat-top-row:nth-child(1) .stat-rank {
+  color: var(--accent);
+}
+.stat-top-cover {
+  width: 40px;
+  height: 56px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.stat-top-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.stat-top-main {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.stat-top-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stat-top-bar {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+.stat-top-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--grad);
+}
+.stat-top-meta {
+  display: grid;
+  justify-items: end;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ── custom theme editor ── */
+.custom-theme {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 12px;
+  align-items: center;
+}
+.custom-theme .theme-mock {
+  width: 110px;
+}
+.custom-theme-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.color-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.color-field input[type="color"] {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line-hi);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.color-field input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 3px;
+}
+.color-field input[type="color"]::-webkit-color-swatch {
+  border: 0;
+  border-radius: 5px;
+}
+.menu .theme-tiles {
+  max-height: 46vh;
+}
+
+/* ── global UI bits ── */
+.to-top {
+  position: fixed;
+  right: 26px;
+  bottom: 24px;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid var(--line-hi);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  animation: pop-in var(--t-med) var(--ease-spring) both;
+}
+.to-top:hover {
+  color: var(--accent);
+  transform: translateY(-2px);
+}
+.hotkey-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 28px;
+}
+.spin-soft {
+  animation: spin-soft 0.7s linear infinite;
+}
+@keyframes spin-soft {
+  to {
+    transform: rotate(360deg);
+  }
+}
+html[data-motion="reduced"] .spin-soft,
+html[data-motion="reduced"] .stat-bar i,
+html[data-motion="reduced"] .stat-kpi {
+  animation: none;
+}
