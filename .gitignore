@@ -5,3 +5,7 @@ cookies.json
 auth.json
 out
 target
+
+# Desktop build products and local output
+/dist/
+*.log

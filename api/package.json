@@ -1,0 +1,23 @@
+{
+  "name": "animelib-api",
+  "version": "0.1.0",
+  "description": "Strictly typed Bun/TypeScript client for the AnimeLib (lib.social) API: catalog, titles, episodes, comments, bookmarks, auth.",
+  "type": "module",
+  "module": "src/index.ts",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "bin": {
+    "animelib": "src/cli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "cli": "bun run src/cli.ts",
+    "report": "bun run examples/personal-report.ts",
+    "smoke": "bun run examples/smoke.ts"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "typescript": "^7.0.2"
+  }
+}

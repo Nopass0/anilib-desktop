@@ -1,23 +1,47 @@
 {
-  "name": "animelib-api",
-  "version": "0.1.0",
-  "description": "Strictly typed Bun/TypeScript client for the AnimeLib (lib.social) API: catalog, titles, episodes, comments, bookmarks, auth.",
+  "name": "anilib-desktop",
+  "private": true,
+  "version": "0.2.0",
   "type": "module",
-  "module": "src/index.ts",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
-  "bin": {
-    "animelib": "src/cli.ts"
-  },
   "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "cli": "bun run src/cli.ts",
-    "report": "bun run examples/personal-report.ts",
-    "smoke": "bun run examples/smoke.ts"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:rust": "cargo test --locked --manifest-path src-tauri/Cargo.toml",
+    "tauri": "tauri",
+    "app": "tauri dev",
+    "api:typecheck": "bun run --cwd api typecheck",
+    "cli": "bun run api/src/cli.ts",
+    "report": "bun run api/examples/personal-report.ts",
+    "smoke": "bun run api/examples/smoke.ts"
   },
-  "license": "MIT",
+  "dependencies": {
+    "@fontsource-variable/onest": "^5.3.1",
+    "@tanstack/query-sync-storage-persister": "^5.106.1",
+    "@tanstack/react-query": "^5.106.1",
+    "@tanstack/react-query-persist-client": "^5.106.1",
+    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@tauri-apps/plugin-notification": "^2.8.0",
+    "@tauri-apps/plugin-opener": "^2.7.2",
+    "lucide-react": "^1.69.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.5"
+  },
   "devDependencies": {
-    "@types/bun": "^1.4.4",
-    "typescript": "^7.0.2"
+    "@tauri-apps/cli": "^2.12.4",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.8",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.2.1",
+    "jsdom": "^31.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.6",
+    "vitest": "^5.1.0"
   }
 }
