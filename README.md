@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128.png" width="104" height="104" alt="Иконка приложения AniLib Desktop" />
+  <img src="docs/media/anilib-app-logo.svg" width="104" height="104" alt="Логотип из интерфейса AniLib Desktop" />
 </p>
 
 <h1 align="center">AniLib Desktop</h1>
