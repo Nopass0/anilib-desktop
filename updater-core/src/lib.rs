@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "publisher")]
 pub mod publisher;
+#[cfg(feature = "discovery")]
+pub mod discovery;
 
 #[cfg(any(unix, windows))]
 pub mod state_store;
