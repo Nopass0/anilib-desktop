@@ -7,7 +7,7 @@ use std::{
 
 use anilib_native::{
     api::{AnimeApi, models::User},
-    auth::{OAUTH_CLIENT_ID, Pkce, REDIRECT_URI, TokenStore, authorize_url},
+    auth::{OAUTH_CLIENT_ID, Pkce, REDIRECT_URI, Token, TokenStore, authorize_url, parse_token},
     error::{AppError, AppResult},
     net::{ApiClient, ApiConfig},
 };
@@ -18,6 +18,7 @@ use url::Url;
 
 const ATTEMPT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CALLBACK_BYTES: usize = 8192;
+const MAX_SESSION_BYTES: usize = 32 * 1024;
 
 struct Attempt {
     pkce: Pkce,
@@ -100,11 +101,40 @@ impl SignIn {
         let phase = std::mem::replace(&mut self.phase, Phase::Checking);
         let Phase::Waiting(attempt) = phase else { unreachable!("validated pending attempt") };
         let guest = self.guest.clone();
-        let generation = self.generation;
-        self.notice = None;
         let task = self.runtime.spawn(async move {
             verify_session(&guest, &attempt.pkce.verifier, &code, ApiConfig::default()).await
         });
+        self.finish_check(task, cx);
+    }
+
+    /// Import an explicitly pasted AniLib export after validating only its token fields.
+    fn paste_session(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::SignedOut) {
+            return;
+        }
+        let token = cx.read_from_clipboard().and_then(|item| item.text())
+            .and_then(|text| session_token(&text).ok());
+        let Some(token) = token else {
+            self.notice = Some("В буфере нет подходящего JSON сессии AniLib (до 32 КБ).");
+            cx.notify();
+            return;
+        };
+        self.generation = self.generation.wrapping_add(1);
+        self.phase = Phase::Checking;
+        let task = self.runtime.spawn(async move {
+            verify_profile(token, ApiConfig::default()).await
+        });
+        self.finish_check(task, cx);
+    }
+
+    /// Show only an identity verified by the service; disregard results canceled by the user.
+    fn finish_check(
+        &mut self,
+        task: tokio::task::JoinHandle<AppResult<(User, AnimeApi)>>,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.generation;
+        self.notice = None;
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -116,7 +146,7 @@ impl SignIn {
                     Ok(Err(err)) => {
                         view.phase = Phase::SignedOut;
                         view.notice = Some(match err.kind() {
-                            "auth" => "Сервис не подтвердил вход. Возможно, код уже истёк. Начните вход заново.",
+                            "auth" => "Сервис не подтвердил вход. Возможно, код или сессия истекли.",
                             _ => "Не удалось проверить вход. Проверьте подключение и попробуйте ещё раз.",
                         });
                     }
@@ -200,6 +230,11 @@ async fn verify_session(
         "code_verifier": verifier,
         "code": code,
     })).await?;
+    verify_profile(token, profile_config).await
+}
+
+/// Verify a token pair in an isolated client, using identity only from AniLib.
+async fn verify_profile(token: Token, profile_config: ApiConfig) -> AppResult<(User, AnimeApi)> {
     if token.access_token.trim().is_empty() {
         return Err(AppError::Auth("Пустой токен".into()));
     }
@@ -212,6 +247,34 @@ async fn verify_session(
         return Err(AppError::Auth("Сервис не подтвердил профиль".into()));
     }
     Ok((user, client))
+}
+
+/// Parse only the credential object and ignore supplied profile, history and other blob fields.
+/// Cap data before parsing and reject invalid header values or timestamps that can overflow.
+fn session_token(text: &str) -> AppResult<Token> {
+    let invalid = || AppError::Auth("Некорректный JSON сессии".into());
+    if text.len() > MAX_SESSION_BYTES {
+        return Err(invalid());
+    }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| invalid())?;
+    let candidate = value.get("token").unwrap_or(&value);
+    if !candidate.get("access_token").is_some_and(serde_json::Value::is_string) {
+        return Err(invalid());
+    }
+    let token = parse_token(candidate).map_err(|_| invalid())?;
+    let invalid_credential = |secret: &str| secret.bytes().any(|b| !(0x21..=0x7e).contains(&b));
+    if !token.token_type.eq_ignore_ascii_case("bearer")
+        || token.access_token.is_empty()
+        || invalid_credential(&token.access_token)
+        || invalid_credential(&token.refresh_token)
+        || token.expires_in < 0
+        || token.timestamp < 0
+        || token.expires_in.checked_mul(1000)
+            .and_then(|ms| token.timestamp.checked_add(ms)).is_none()
+    {
+        return Err(invalid());
+    }
+    Ok(token)
 }
 
 /// Construct a themed button with a distinct hover treatment and stable event ID.
@@ -256,7 +319,11 @@ impl Render for SignIn {
                     .child(div().text_sm().child("Вход откроется на официальном сайте в браузере."))
                     .child(div().text_sm().child("Пароль в приложении не вводится."))
                     .child(div().text_sm().text_color(rgb(0xa9a9ae)).child("Сессия хранится только до закрытия приложения."));
-                actions = actions.child(button("signin-start", "Открыть страницу входа", true, Self::begin, cx));
+                panel = panel.child(div().text_sm().text_color(rgb(0xa9a9ae))
+                    .child("Если у вас уже есть JSON сессии AniLib, можно вставить его из буфера. Никому его не отправляйте."));
+                actions = actions
+                    .child(button("signin-start", "Открыть страницу входа", true, Self::begin, cx))
+                    .child(button("signin-session", "Вставить JSON сессии", false, Self::paste_session, cx));
             }
             Phase::Waiting(_) => {
                 panel = panel
@@ -269,7 +336,7 @@ impl Render for SignIn {
                     .child(button("signin-cancel", "Отмена", false, Self::cancel, cx));
             }
             Phase::Checking => {
-                panel = panel.child("Проверяем код и профиль…");
+                panel = panel.child("Проверяем профиль AniLib…");
                 actions = actions.child(button("signin-cancel", "Отмена", false, Self::cancel, cx));
             }
             Phase::SignedIn { user, .. } => {
@@ -349,9 +416,34 @@ mod tests {
         assert_eq!(verified.0.username, "Test AniLib");
         assert!(verified.1.client().tokens().get().is_some());
         assert!(guest.client().tokens().get().is_none());
-        assert!(verify_session(&guest, "fixture-verifier", "fixture-denied", config).await.is_err());
+        assert!(verify_session(&guest, "fixture-verifier", "fixture-denied", config.clone()).await.is_err());
         assert!(guest.client().tokens().get().is_none());
+        let imported = session_token(&json!({
+            "token": {"token_type": "Bearer", "access_token": "fixture-accepted",
+                      "refresh_token": "example-refresh", "expires_in": 3600, "timestamp": anilib_native::auth::now_ms()},
+            "auth": {"id": 99, "username": "Forged clipboard name"},
+            "prevUrl": "/test", "timestamp": 101
+        }).to_string()).unwrap();
+        let (profile, _) = verify_profile(imported, config.clone()).await.unwrap();
+        assert_eq!((profile.id, profile.username.as_str()), (7, "Test AniLib"));
+        assert!(guest.client().tokens().get().is_none());
+        let invalid = session_token(r#"{"token":{"access_token":"fixture-denied"}}"#).unwrap();
+        assert!(verify_profile(invalid, config).await.is_err());
         task.abort();
+    }
+
+    #[test]
+    fn rejects_oversized_nested_non_bearer_and_unsafe_session_values() {
+        for bad in [
+            r#"{"auth":{"access_token":"not-a-session"}}"#,
+            r#"{"token":{"access_token":" "}}"#,
+            r#"{"token":{"access_token":"a\nb"}}"#,
+            r#"{"token":{"access_token":"a","token_type":"Basic"}}"#,
+            r#"{"token":{"access_token":"a","timestamp":9223372036854775807,"expires_in":1}}"#,
+        ] {
+            assert!(session_token(bad).is_err());
+        }
+        assert!(session_token(&" ".repeat(MAX_SESSION_BYTES + 1)).is_err());
     }
 
 }
