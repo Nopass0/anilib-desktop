@@ -1,0 +1,116 @@
+name: Test native GPUI window controls on Windows
+on:
+  push:
+    branches: [capture/anilib-gpui-win-controls]
+permissions:
+  contents: read
+jobs:
+  native-window:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 794490be5f342de69bfe7bdc20a842cbde5c10e6
+          persist-credentials: false
+      - name: Build the exact x64 native preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '9bb79e7c91788f6ebea85651d034176513d6badc') { throw 'Unexpected native UI source' }
+          cargo build --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Click titlebar controls and inspect real Win32 window state
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force proof | Out-Null
+          $helper = @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Threading;
+          public static class NativeUI {
+            [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extraInfo);
+            public static void Move(int x, int y) { if (!SetCursorPos(x, y)) throw new InvalidOperationException("No interactive Windows desktop"); }
+            public static void Down() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
+            public static void Up() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
+            public static void Click(int x, int y) { Move(x, y); Down(); Thread.Sleep(50); Up(); }
+          }
+          '@
+          Add-Type -TypeDefinition $helper
+          function Wait-True([scriptblock] $predicate, [string] $why) {
+            for ($attempt = 0; $attempt -lt 40; $attempt++) {
+              if (& $predicate) { return }
+              Start-Sleep -Milliseconds 250
+            }
+            throw $why
+          }
+          function Bounds {
+            $r = [NativeUI+Rect]::new()
+            if (-not [NativeUI]::GetWindowRect($h, [ref]$r)) { throw 'Window geometry not available' }
+            return $r
+          }
+          function Click-Right([int] $offset) {
+            $r = Bounds
+            [NativeUI]::Click(($r.Right - [int][Math]::Round($offset * $scale)), ($r.Top + [int][Math]::Round(20 * $scale)))
+          }
+          function Record([string] $line) {
+            Write-Host $line
+            Add-Content -LiteralPath proof/window-controls.txt -Value $line
+          }
+          $app = Start-Process -FilePath (Resolve-Path 'target/debug/anilib-native.exe').Path -PassThru -RedirectStandardError (Join-Path $PWD 'proof/native.log')
+          try {
+            Wait-True { $app.Refresh(); -not $app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'Native app did not open a window'
+            $h = $app.MainWindowHandle
+            $scale = [NativeUI]::GetDpiForWindow($h) / 96.0
+            if ($scale -lt 1) { $scale = 1.0 }
+            [NativeUI]::SetForegroundWindow($h) | Out-Null
+            Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not provide an interactive foreground window'
+            $old = Bounds
+            $x = $old.Left + [int][Math]::Round(280 * $scale)
+            $y = $old.Top + [int][Math]::Round(20 * $scale)
+            [NativeUI]::Move($x, $y)
+            [NativeUI]::Down()
+            try {
+              Start-Sleep -Milliseconds 350
+              [NativeUI]::Move(($x+32),($y+25))
+              Start-Sleep -Milliseconds 100
+              [NativeUI]::Move(($x+68),($y+45))
+              Start-Sleep -Milliseconds 200
+            } finally { [NativeUI]::Up() }
+            Wait-True { $new = Bounds; [Math]::Abs($new.Left - $old.Left) + [Math]::Abs($new.Top - $old.Top) -ge 25 } 'Titlebar drag did not move the native window'
+            Record 'PASS Windows titlebar drag moved the native rectangle'
+            Click-Right 66
+            Wait-True { [NativeUI]::IsZoomed($h) } 'Maximize button did not maximize the window'
+            Record 'PASS Windows maximize button'
+            Click-Right 66
+            Wait-True { -not [NativeUI]::IsZoomed($h) } 'Restore button did not restore the window'
+            Record 'PASS Windows restore button'
+            Click-Right 110
+            Wait-True { [NativeUI]::IsIconic($h) } 'Minimize button did not minimize the window'
+            Record 'PASS Windows minimize button'
+            [NativeUI]::ShowWindow($h, 9) | Out-Null
+            [NativeUI]::SetForegroundWindow($h) | Out-Null
+            Wait-True { -not [NativeUI]::IsIconic($h) -and [NativeUI]::GetForegroundWindow() -eq $h } 'Window did not restore to foreground'
+            Click-Right 22
+            Wait-True { -not [NativeUI]::IsWindow($h) } 'Close button did not destroy its native window'
+            Record 'PASS Windows close button'
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-gpui-windows-controls
+          path: proof
+          if-no-files-found: warn
