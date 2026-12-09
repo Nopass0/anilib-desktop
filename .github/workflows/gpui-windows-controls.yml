@@ -11,13 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a570cf9b8d9e3e32a03aca8496d399cb386a4225
+          ref: 2a12fc48ba7ec258436b2dc4a200cc301ac45a73
           persist-credentials: false
       - name: Build the exact x64 native preview
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '388be2a7004d05c0a40287a979d7345ea7873827') { throw 'Unexpected native UI source' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '984bdcbaff1c57468a79dd534de0a449020afd2c') { throw 'Unexpected native UI source' }
           cargo build --locked
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
       - name: Click titlebar controls and inspect real Win32 window state
@@ -74,6 +74,10 @@ jobs:
             Write-Host $line
             Add-Content -LiteralPath proof/window-controls.txt -Value $line
           }
+          $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP 'AniLibNativeAnimatedControls'
+          $prefs=Join-Path $env:LOCALAPPDATA 'AniLibNative'
+          New-Item -ItemType Directory -Force $prefs | Out-Null
+          '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
           $app = Start-Process -FilePath (Resolve-Path 'target/debug/anilib-native.exe').Path -PassThru -RedirectStandardError (Join-Path $PWD 'proof/native.log')
           try {
             Wait-True { $app.Refresh(); -not $app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'Native app did not open a window'
