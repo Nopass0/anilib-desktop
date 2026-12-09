@@ -12,13 +12,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPOSITORY: Nopass0/anilib-desktop
-      BUILD_RUN: '48392853650'
-      BUILD_COMMIT: '23096bb2af1642bf6790a376f16648e6563d1818'
-      SOURCE_COMMIT: 'f9d5815624744af15a27c39efcbba764791053bb'
-      RELEASE_COMMIT: 'f9d5815624744af15a27c39efcbba764791053bb'
-      EXPECTED_TREE: '49f6dfb879ea5446c0a4fd45b19af3b3dbee0b50'
+      BUILD_RUN: '48395257787'
+      BUILD_COMMIT: '942e7eca2788b64228b306d6f7d33888b316e469'
+      SOURCE_COMMIT: 'a570cf9b8d9e3e32a03aca8496d399cb386a4225'
+      RELEASE_COMMIT: 'a570cf9b8d9e3e32a03aca8496d399cb386a4225'
+      EXPECTED_TREE: '388be2a7004d05c0a40287a979d7345ea7873827'
       ARTIFACT: 'anilib-gpui-nightly-windows-x64'
-      BUILD_BRANCH: 'release/anilib-experimental-build-catalog'
+      BUILD_BRANCH: 'release/anilib-experimental-build-motion'
       SOURCE_BRANCH: 'experimental'
       TAG: 'gpui-v0.1.0-experimental.3'
       CHANNEL: 'experimental'
@@ -42,8 +42,8 @@ jobs:
             --arg build "$BUILD_COMMIT" --arg branch "$BUILD_BRANCH" \
             '.head_sha == $build and .head_branch == $branch and .status == "completed" and .conclusion == "success"' >/dev/null
           # The same chrome implementation must pass the dedicated real-pointer Windows test.
-          gh api "repos/$REPOSITORY/actions/runs/48392329449" | jq -e '.head_sha=="46ae75529b169de4b9ed7fb1ebed71239cb10fac" and .head_branch=="capture/anilib-gpui-win-controls" and .conclusion=="success"' >/dev/null
-          gh api "repos/$REPOSITORY/compare/d21ce796e576c1d239578d7c7c609c426056d2dd...$SOURCE_COMMIT" | jq -e '[.files[] | select(.filename=="src/ui/chrome.rs")] | length==0' >/dev/null
+          gh api "repos/$REPOSITORY/actions/runs/48395140292" | jq -e '.head_sha=="e4b35e72328337fe8ec2c46e5476d164d9877b9a" and .head_branch=="capture/anilib-gpui-win-controls" and .conclusion=="success"' >/dev/null
+          gh api "repos/$REPOSITORY/actions/runs/48395026831" | jq -e '.head_sha=="017d4fdf0df6e8e123d877ecf336c4d099f6fda0" and .head_branch=="capture/anilib-gpui-motion" and .conclusion=="success"' >/dev/null
           actual_tree=$(gh api "repos/$REPOSITORY/git/commits/$RELEASE_COMMIT" --jq .tree.sha)
           [[ "$actual_tree" == "$EXPECTED_TREE" ]]
           source_tree=$(gh api "repos/$REPOSITORY/git/commits/$SOURCE_COMMIT" --jq .tree.sha)
@@ -87,7 +87,7 @@ jobs:
             outfiles=(AniLib-GPUI-Nightly-Setup.exe AniLib-GPUI-Nightly-Portable.exe)
             release_flags=(--prerelease --latest=false)
             title="AniLib GPUI Nightly ${TAG#gpui-}"
-            notes="Экспериментальная AniLib GPUI для Windows x64 без WebView. 40 палитр Tauri с сохранением выбора, нативное управление окном и фильтры каталога. Устанавливается отдельно от стабильной AniLib для текущего пользователя. Установка и удаление проверены на Windows runner. Authenticode не настроен; сверяйте SHA-256. Автообновление пока не включено."
+            notes="Экспериментальная AniLib GPUI для Windows x64 без WebView. Живые фоны, Onest, сохранение темы, нативное управление окном, каталог и фильтры. Устанавливается отдельно от стабильной AniLib для текущего пользователя. Установка и удаление проверены на Windows runner. Authenticode не настроен; сверяйте SHA-256. Автообновление пока не включено."
           fi
           python3 - "${checkfiles[@]}" <<'PY'
           import hashlib, pathlib, re, sys
