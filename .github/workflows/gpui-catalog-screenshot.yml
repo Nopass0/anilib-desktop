@@ -1,0 +1,85 @@
+name: Capture live GPUI catalog filter panel
+on:
+  push:
+    branches: [capture/anilib-gpui-catalog]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/capture/anilib-gpui-catalog'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f9d5815624744af15a27c39efcbba764791053bb
+          persist-credentials: false
+      - name: Assert exact experimental source
+        run: test "$(git rev-parse HEAD^{tree})" = 49f6dfb879ea5446c0a4fd45b19af3b3dbee0b50
+      - name: Install a virtual X11 display and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick fonts-dejavu-core openbox x11-utils vulkan-tools
+      - name: Build and capture the native application
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          mkdir -p captures sandbox-home
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export XDG_CACHE_HOME="$PWD/sandbox-home/cache"
+          export XDG_CONFIG_HOME="$PWD/sandbox-home/config"
+          export XDG_DATA_HOME="$PWD/sandbox-home/data"
+          export XDG_STATE_HOME="$PWD/sandbox-home/state"
+          export XDG_SESSION_TYPE=x11
+          export XDG_RUNTIME_DIR="$PWD/sandbox-home/runtime"
+          install -d -m 0700 "$XDG_RUNTIME_DIR"
+          export RUST_BACKTRACE=1
+          export RUST_LOG=gpui=debug,blade_graphics=debug
+          mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail <<'BASH'
+          openbox >captures/window-manager.log 2>&1 &
+          for i in $(seq 1 20); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break; sleep 0.5; done
+          vulkaninfo --summary >captures/vulkan.log 2>&1 || true
+          ./target/debug/anilib-native >captures/native.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          wid=""
+          for i in $(seq 1 30); do
+            wid=$(xdotool search --onlyvisible --name 'AniLib' | tail -n 1 || true)
+            if [[ -n "$wid" ]]; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat captures/native.log
+              exit 1
+            fi
+            sleep 1
+          done
+          test -n "$wid"
+          xdotool windowactivate --sync "$wid"
+          xwininfo -id "$wid" >captures/window.txt
+          git rev-parse HEAD >captures/source-commit.txt
+          for i in $(seq 1 12); do
+            kill -0 "$pid"
+            import -screen -window "$wid" -strip captures/anilib-gpui.png
+            if [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]; then break; fi
+            sleep 3
+          done
+          identify captures/anilib-gpui.png
+          [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]
+          xdotool mousemove --window "$wid" 29 121 click 1
+          xdotool mousemove --window "$wid" 1220 800
+          sleep 4
+          import -screen -window "$wid" -strip captures/anilib-gpui-catalog.png
+          [[ "$(identify -format '%k' captures/anilib-gpui-catalog.png)" -gt 170 ]]
+          echo "Catalog pane captured after a real sidebar click; inspect controls before publishing."
+          BASH
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-gpui-native-catalog
+          path: captures/
+          if-no-files-found: warn
+          retention-days: 5
