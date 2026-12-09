@@ -29,6 +29,12 @@
 
 ![Мастер первого запуска AniLib Desktop с новым логотипом](docs/media/anilib-desktop-first-run.webp)
 
+**Настройки и вход:** те же нативные окна Tauri после мастера первого запуска, без входа в аккаунт. [Прогон](https://github.com/Nopass0/anilib-desktop/actions/runs/48387524750). [Такие же экраны GPUI](https://github.com/Nopass0/anilib-desktop/tree/experimental#скриншоты).
+
+| Оформление | Вход в AniLib |
+| --- | --- |
+| ![Темы в настройках AniLib Desktop](docs/media/anilib-desktop-settings.webp) | ![Диалог входа AniLib Desktop](docs/media/anilib-desktop-account.webp) |
+
 <details><summary>Предыдущая версия интерфейса</summary>
 
 Снимки из более ранней сборки Chromium, открытой без нативных команд и без аккаунта.
