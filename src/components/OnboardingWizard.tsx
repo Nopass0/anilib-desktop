@@ -12,9 +12,7 @@ import {
   CheckCircle2,
   Cpu,
   Download,
-  FileJson,
   Gauge,
-  KeyRound,
   Layers,
   Loader2,
   LogIn,
@@ -35,6 +33,7 @@ import { useSettings } from "../state/settings";
 import { useToast } from "../state/toast";
 import { Logo } from "./Logo";
 import { Slider } from "./Slider";
+import { SessionImport } from "./SessionImport";
 import { Switch } from "./ui";
 
 const STEPS = [
@@ -62,7 +61,7 @@ const FEATURED_THEMES = new Set([
 
 export function OnboardingWizard(): ReactNode {
   const { settings, ready, update } = useSettings();
-  const { user, login, importToken } = useAuth();
+  const { user, login } = useAuth();
   const toast = useToast();
 
   const [manualOpen, setManualOpen] = useState(false);
@@ -73,8 +72,6 @@ export function OnboardingWizard(): ReactNode {
 
   // Auth step state
   const [authBusy, setAuthBusy] = useState<"login" | "import" | null>(null);
-  const [showTokenBox, setShowTokenBox] = useState(false);
-  const [tokenJson, setTokenJson] = useState("");
 
   // AI step state & live 3D card pointer coords
   const [tilt, setTilt] = useState<{ x: number; y: number; hover: boolean }>({ x: 0, y: 0, hover: false });
@@ -136,20 +133,6 @@ export function OnboardingWizard(): ReactNode {
     } catch (e) {
       const err = toAppError(e);
       if (err.kind !== "cancelled") toast.show(err.message, "error");
-    } finally {
-      setAuthBusy(null);
-    }
-  };
-
-  const doImport = async (raw: string = tokenJson): Promise<void> => {
-    setAuthBusy("import");
-    try {
-      const u = await importToken(raw);
-      toast.show(`Вход выполнен: ${u.username}`, "success");
-      setTokenJson("");
-      setShowTokenBox(false);
-    } catch (e) {
-      toast.show(toAppError(e).message, "error");
     } finally {
       setAuthBusy(null);
     }
@@ -363,44 +346,8 @@ export function OnboardingWizard(): ReactNode {
                           {authBusy === "login" ? <Loader2 size={16} className="spin" /> : <LogIn size={16} />}
                           {authBusy === "login" ? "Ожидаю вход в окне…" : "Войти через аккаунт AniLib"}
                         </button>
-                        <label className="btn sm" style={{ cursor: "pointer" }}>
-                          <FileJson size={14} /> Импорт auth.json
-                          <input
-                            type="file"
-                            accept=".json,application/json"
-                            hidden
-                            aria-label="Файл auth.json в мастере"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              e.target.value = "";
-                              if (f) void f.text().then((txt) => doImport(txt));
-                            }}
-                          />
-                        </label>
-                        <button type="button" className="btn ghost sm" onClick={() => setShowTokenBox((v) => !v)}>
-                          <KeyRound size={14} /> Вставить токен
-                        </button>
                       </div>
-                      {showTokenBox && (
-                        <div className="stack" style={{ gap: 8, marginTop: 8 }}>
-                          <div className="setting-desc">
-                            В консоли браузера на сайте выполните <span className="code">copy(localStorage.getItem("auth"))</span> и вставьте JSON:
-                          </div>
-                          <textarea
-                            className="input"
-                            rows={4}
-                            value={tokenJson}
-                            onChange={(e) => setTokenJson(e.target.value)}
-                            placeholder='{"token":{"access_token":"…"}}'
-                            aria-label="JSON токена в мастере"
-                          />
-                          <div>
-                            <button type="button" className="btn sm primary" disabled={!tokenJson.trim() || authBusy !== null} onClick={() => void doImport(tokenJson)}>
-                              {authBusy === "import" ? <Loader2 size={14} className="spin" /> : null} Импортировать токен
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <SessionImport disabled={authBusy !== null} onBusy={(value) => setAuthBusy(value ? "import" : null)} />
                     </div>
                   </div>
                 )}

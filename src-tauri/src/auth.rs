@@ -5,6 +5,9 @@
 //! intercepts the redirect to the registered callback URL, takes the `code` and exchanges it for a
 //! token pair. Tokens are stored in the app data directory and refreshed automatically.
 
+mod session_import;
+pub(crate) use session_import::import_comparison_session;
+
 use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -23,9 +26,11 @@ pub const OAUTH_CLIENT_ID: &str = "1";
 pub const AUTH_SERVER: &str = "https://auth.lib.social";
 /// Callback registered for client 1; we intercept navigation to it and never load it.
 pub const REDIRECT_URI: &str = "https://v5.animelib.org/ru/front/auth/oauth/callback";
+/// Maximum input size for a comparison session (UTF-8 bytes).
+pub const MAX_SESSION_BYTES: usize = 64 * 1024;
 
 /// Stored OAuth token pair (same layout as the website's `localStorage["auth"].token`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Token {
     /// Usually `Bearer`.
     pub token_type: String,
@@ -37,6 +42,12 @@ pub struct Token {
     pub refresh_token: String,
     /// Unix milliseconds when the pair was issued.
     pub timestamp: i64,
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token([redacted])")
+    }
 }
 
 impl Token {

@@ -90,7 +90,7 @@ export const ipc = {
   authStatus: (): Promise<User | null> => call("auth_status"),
   /** Opens the official login window. @returns The user after a successful login. */
   authLogin: (): Promise<User> => call("auth_login"),
-  /** @param json Raw `localStorage["auth"]` JSON. @returns The user. */
+  /** @param json Raw bearer or session JSON. @returns The verified user; the session is memory-only. */
   authImport: (json: string): Promise<User> => call("auth_import", { json }),
   /** Logs out. */
   authLogout: (): Promise<void> => call("auth_logout"),

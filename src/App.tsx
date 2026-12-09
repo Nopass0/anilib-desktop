@@ -40,8 +40,8 @@ export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 0, refetchOnWindowFocus: false, staleTime: 3 * 60_000, gcTime: 24 * 3600_000 } },
 });
 
-/** Query families cached across restarts (lists render instantly, then refresh in the background). */
-export const PERSISTED_QUERIES: ReadonlySet<string> = new Set(["latest", "catalog-row", "title", "episodes", "constants", "relations", "similar", "folders", "history"]);
+/** Public/local query families cached across restarts. Account folders and bookmarked titles stay in memory. */
+export const PERSISTED_QUERIES: ReadonlySet<string> = new Set(["latest", "episodes", "constants", "relations", "similar", "history"]);
 
 /**
  * Whether a query should be written to the persistent cache.
@@ -151,7 +151,7 @@ export function App(): ReactNode {
   return (
     <PersistQueryClientProvider
       client={queryClient}
-      persistOptions={{ persister, maxAge: 7 * 24 * 3600_000, buster: "v3", dehydrateOptions: { shouldDehydrateQuery: shouldPersist } }}
+      persistOptions={{ persister, maxAge: 7 * 24 * 3600_000, buster: "v4", dehydrateOptions: { shouldDehydrateQuery: shouldPersist } }}
     >
       <SettingsProvider>
         <ToastProvider>
