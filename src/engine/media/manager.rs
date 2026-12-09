@@ -115,6 +115,9 @@ pub struct MediaManager {
     files: Mutex<HashMap<String, PathBuf>>,
     /// Folder of user images (`<app data>/userimg/{kind}`).
     user_dir: RwLock<PathBuf>,
+    /// Optional neural depth map service used by `/{token}/depth`.
+    #[cfg(feature = "offline-ai")]
+    depth: RwLock<Option<Arc<crate::parallax::DepthService>>>,
 }
 
 impl MediaManager {
@@ -148,6 +151,8 @@ impl MediaManager {
             sink,
             files: Mutex::new(HashMap::new()),
             user_dir: RwLock::new(std::env::temp_dir().join("anilib-userimg")),
+            #[cfg(feature = "offline-ai")]
+            depth: RwLock::new(None),
         })
     }
 
@@ -164,6 +169,23 @@ impl MediaManager {
     /// Directory of the image cache (sibling of the video cache).
     pub fn image_dir(&self) -> PathBuf {
         self.cache_dir.with_file_name("images")
+    }
+
+    /// Directory of cached cover depth maps & persistent `.anlp` parallax packs (`<cache>/parallax`).
+    pub fn depth_dir(&self) -> PathBuf {
+        self.cache_dir.with_file_name("parallax")
+    }
+
+    /// Attaches the cover depth estimation service so `/{token}/depth` can serve cached/computed maps.
+    #[cfg(feature = "offline-ai")]
+    pub fn set_depth_service(&self, svc: Arc<crate::parallax::DepthService>) {
+        *self.depth.write() = Some(svc);
+    }
+
+    /// Registered depth estimation service, if initialized.
+    #[cfg(feature = "offline-ai")]
+    pub fn depth_service(&self) -> Option<Arc<crate::parallax::DepthService>> {
+        self.depth.read().clone()
     }
 
     /// Sets the folder for user images (moment snapshots, clip covers).
@@ -245,6 +267,19 @@ impl MediaManager {
     /// `http://127.0.0.1:<port>/<token>/img?u=`, or `None` before the server starts.
     pub fn image_base(&self) -> Option<String> {
         self.server().map(|s| format!("http://127.0.0.1:{}/{}/img?u=", s.port, s.token))
+    }
+
+    /// Prefix for cover depth-map URLs: append the percent-encoded remote URL.
+    ///
+    /// # Returns
+    /// `http://127.0.0.1:<port>/<token>/depth?u=`, or `None` before the server starts.
+    pub fn depth_base(&self) -> Option<String> {
+        self.server().map(|s| format!("http://127.0.0.1:{}/{}/depth?u=", s.port, s.token))
+    }
+
+    /// Base prefix (`http://127.0.0.1:<port>/<token>`) for `/parallax`, `/parallax-thumb/{id}` and `/parallax-frame`.
+    pub fn parallax_base(&self) -> Option<String> {
+        self.server().map(|s| format!("http://127.0.0.1:{}/{}", s.port, s.token))
     }
 
     /// Updates tunables (new assets use the new connection count).
@@ -645,6 +680,7 @@ impl MediaManager {
             }
         }
         let _ = trim_dir(&self.image_dir(), self.tuning().image_limit);
+        let _ = trim_dir(&self.depth_dir(), self.tuning().image_limit / 2);
         let mut freed = 0;
         for v in victims {
             if let Some(a) = self.assets.lock().remove(&v.id) {
@@ -673,6 +709,7 @@ impl MediaManager {
             }
             freed += v.size;
         }
+        freed += trim_dir(&self.depth_dir(), 0);
         Ok(freed)
     }
 }
@@ -827,7 +864,7 @@ mod tests {
         assert!(plan_eviction(&files, 1000, &HashSet::new()).is_empty());
     }
 
-    /// Regression: sync UI callbacks can run without an entered Tokio runtime; spawning
+    /// Regression: sync native callbacks run on the main thread without a Tokio runtime; spawning
     /// background work from there used to abort the whole app.
     #[test]
     fn spawning_work_outside_a_runtime_does_not_panic() {

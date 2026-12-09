@@ -1,6 +1,7 @@
 //! HTTP client for `api.cdnlibs.org`: headers, auth, caching, adaptive throttling, retries,
 //! automatic token refresh and error mapping.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::cache::ResponseCache;
+use super::cache::{CacheLookup, ResponseCache};
 use super::limiter::{backoff_delay, AdaptiveLimiter, LimiterConfig};
 use super::query::Query;
 use crate::auth::{now_ms, Token, TokenStore, OAUTH_CLIENT_ID};
@@ -17,7 +18,7 @@ use crate::error::{AppError, AppResult};
 /// Default API root.
 pub const API_BASE: &str = "https://api.cdnlibs.org/api";
 /// Website origin used for `Origin`/`Referer`.
-pub const SITE_URL: &str = "https://v4.animelib.org";
+pub const SITE_URL: &str = "https://v5.animelib.org";
 /// `Site-Id` of the anime site.
 pub const SITE_ID: &str = "5";
 /// One stable, realistic desktop User-Agent (the anti-bot proxy rejects empty/unknown ones).
@@ -74,40 +75,59 @@ pub struct Envelope<T> {
     pub links: Option<Value>,
 }
 
-/// Shared API client (wrap in `Arc`).
-#[derive(Debug)]
+/// Threshold above which JSON payloads are parsed on Tokio's blocking thread pool.
+const PARALLEL_JSON_THRESHOLD: usize = 16 * 1024;
+
+/// Parses an API JSON body, offloading large responses onto the blocking worker pool.
+async fn parse_envelope<T: DeserializeOwned + Send + 'static>(path: &str, body: Arc<str>) -> AppResult<Envelope<T>> {
+    if body.len() >= PARALLEL_JSON_THRESHOLD {
+        let p = path.to_owned();
+        tokio::task::spawn_blocking(move || serde_json::from_str::<Envelope<T>>(&body).map_err(|e| AppError::Parse(format!("{p}: {e}"))))
+            .await
+            .map_err(|e| AppError::Other(format!("ошибка многопоточного разбора JSON: {e}")))?
+    } else {
+        serde_json::from_str::<Envelope<T>>(&body).map_err(|e| AppError::Parse(format!("{path}: {e}")))
+    }
+}
+
+/// Shared API client (cheap to clone via internal `Arc`).
+#[derive(Debug, Clone)]
 pub struct ApiClient {
     http: reqwest::Client,
-    cfg: ApiConfig,
-    limiter: AdaptiveLimiter,
-    cache: ResponseCache,
+    cfg: Arc<ApiConfig>,
+    limiter: Arc<AdaptiveLimiter>,
+    cache: Arc<ResponseCache>,
     tokens: Arc<TokenStore>,
-    refresh_lock: tokio::sync::Mutex<()>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ApiClient {
-    /// Creates a client.
-    ///
-    /// # Arguments
-    /// * `cfg` – endpoints and limits.
-    /// * `tokens` – token store shared with the auth commands.
-    ///
-    /// # Errors
-    /// [`AppError::Network`] if the TLS backend cannot be initialised.
+    /// Creates an in-memory cached client.
     pub fn new(cfg: ApiConfig, tokens: Arc<TokenStore>) -> AppResult<Self> {
+        Self::new_with_cache_dir(cfg, tokens, None)
+    }
+
+    /// Creates a client with optional persistent disk SWR cache in `disk_cache`.
+    pub fn new_with_cache_dir(cfg: ApiConfig, tokens: Arc<TokenStore>, disk_cache: Option<PathBuf>) -> AppResult<Self> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(cfg.timeout)
-            .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(8)
+            .connect_timeout(Duration::from_secs(6))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(16)
+            .pool_idle_timeout(Duration::from_secs(90))
             .build()?;
+        let cache = match disk_cache {
+            Some(dir) => ResponseCache::with_disk_cache(512, dir),
+            None => ResponseCache::new(512),
+        };
         Ok(Self {
-            limiter: AdaptiveLimiter::new(cfg.limiter),
-            cache: ResponseCache::new(512),
+            limiter: Arc::new(AdaptiveLimiter::new(cfg.limiter)),
+            cache: Arc::new(cache),
             http,
-            cfg,
+            cfg: Arc::new(cfg),
             tokens,
-            refresh_lock: tokio::sync::Mutex::new(()),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -152,16 +172,41 @@ impl ApiClient {
     ///
     /// # Errors
     /// Any [`AppError`] from the transport, or [`AppError::Parse`] when the shape does not match.
-    pub async fn get<T: DeserializeOwned>(&self, path: &str, query: &Query, policy: CachePolicy) -> AppResult<Envelope<T>> {
+    pub async fn get<T: DeserializeOwned + Send + 'static>(&self, path: &str, query: &Query, policy: CachePolicy) -> AppResult<Envelope<T>> {
         let url = self.url(path, query);
-        // Authorised responses differ per user, so the key includes a token fingerprint.
-        let key = format!("{}#{}", url, self.tokens.get().map(|t| t.access_token.len()).unwrap_or(0));
+        // Only public responses may enter a persistent cache. Freeze this request as anonymous
+        // even if another part of the client signs in while it is waiting on the network.
+        if self.tokens.get().is_some() {
+            let body = self.send(Method::GET, &url, None, true).await?;
+            return parse_envelope(path, Arc::from(body)).await;
+        }
+        let key = format!("{url}#public");
         let ttl = match policy {
             CachePolicy::NoStore => Duration::ZERO,
             CachePolicy::Ttl(d) => d,
         };
-        let body = self.cache.get_or_fetch(&key, ttl, || async { self.send(Method::GET, &url, None).await.map(Arc::from) }).await?;
-        serde_json::from_str::<Envelope<T>>(&body).map_err(|e| AppError::Parse(format!("{path}: {e}")))
+        if !ttl.is_zero() {
+            match self.cache.lookup_swr(&key, Duration::from_secs(24 * 3600)).await {
+                CacheLookup::Fresh(body) => return parse_envelope(path, body).await,
+                CacheLookup::Stale(body) => {
+                    if let Some(guard) = self.cache.try_begin_revalidate(&key) {
+                        let bg = self.clone();
+                        let bg_key = key.clone();
+                        let bg_url = url.clone();
+                        tokio::spawn(async move {
+                            let _g = guard;
+                            if let Ok(fresh) = bg.send(Method::GET, &bg_url, None, false).await {
+                                bg.cache.put(&bg_key, Arc::from(fresh), ttl);
+                            }
+                        });
+                    }
+                    return parse_envelope(path, body).await;
+                }
+                CacheLookup::Miss => {}
+            }
+        }
+        let body = self.cache.get_or_fetch(&key, ttl, || async { self.send(Method::GET, &url, None, false).await.map(Arc::from) }).await?;
+        parse_envelope(path, body).await
     }
 
     /// Sends a JSON mutation (POST/PUT/DELETE) and returns the raw JSON response.
@@ -173,7 +218,7 @@ impl ApiClient {
     /// * `body` – optional JSON body.
     pub async fn mutate(&self, method: Method, path: &str, query: &Query, body: Option<Value>) -> AppResult<Value> {
         let url = self.url(path, query);
-        let text = self.send(method, &url, body).await?;
+        let text = self.send(method, &url, body, true).await?;
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
@@ -188,11 +233,11 @@ impl ApiClient {
     /// 3. On 429: tell the limiter (honours `Retry-After`), wait and retry.
     /// 4. On 5xx / network error: jittered exponential backoff and retry.
     /// 5. On 401: refresh once and retry.
-    async fn send(&self, method: Method, url: &str, body: Option<Value>) -> AppResult<String> {
+    async fn send(&self, method: Method, url: &str, body: Option<Value>, use_auth: bool) -> AppResult<String> {
         let mut refreshed = false;
         let mut attempt: u32 = 0;
         loop {
-            if !refreshed {
+            if use_auth && !refreshed {
                 if let Some(t) = self.tokens.get() {
                     if t.is_expired(now_ms(), 60_000) && !t.refresh_token.is_empty() {
                         self.refresh_token().await?;
@@ -208,8 +253,10 @@ impl ApiClient {
                 .header("Accept", "application/json")
                 .header("Origin", SITE_URL)
                 .header("Referer", format!("{SITE_URL}/"));
-            if let Some(t) = self.tokens.get() {
-                req = req.bearer_auth(&t.access_token);
+            if use_auth {
+                if let Some(t) = self.tokens.get() {
+                    req = req.bearer_auth(&t.access_token);
+                }
             }
             if let Some(b) = &body {
                 req = req.json(b);
@@ -247,7 +294,7 @@ impl ApiClient {
                 attempt += 1;
                 continue;
             }
-            if status == StatusCode::UNAUTHORIZED && !refreshed && self.tokens.get().is_some_and(|t| !t.refresh_token.is_empty()) {
+            if use_auth && status == StatusCode::UNAUTHORIZED && !refreshed && self.tokens.get().is_some_and(|t| !t.refresh_token.is_empty()) {
                 self.refresh_token().await?;
                 refreshed = true;
                 continue;
@@ -377,6 +424,57 @@ mod tests {
             map_error(StatusCode::UNPROCESSABLE_ENTITY, "{\"data\":{\"toast\":{\"message\":\"bad\"}}}"),
             AppError::Http { status: 422, message } if message == "bad"
         ));
+    }
+
+    #[tokio::test]
+    async fn disk_cache_never_reuses_authenticated_responses() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new()
+            .route(
+                "/thing",
+                get(|State(hits): State<Arc<AtomicUsize>>, headers: HeaderMap| async move {
+                    assert_eq!(headers["origin"], "https://v5.animelib.org");
+                    let id = hits.fetch_add(1, Ordering::SeqCst);
+                    if id == 0 {
+                        assert!(!headers.contains_key("authorization"));
+                    } else {
+                        assert!(headers.contains_key("authorization"));
+                    }
+                    axum::Json(serde_json::json!({ "data": id }))
+                }),
+            )
+            .with_state(hits.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let serve = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let disk = tempfile::tempdir().unwrap();
+        let tokens = Arc::new(TokenStore::memory(None));
+        let client = ApiClient::new_with_cache_dir(
+            ApiConfig { base_url, ..ApiConfig::default() },
+            tokens.clone(),
+            Some(disk.path().into()),
+        ).unwrap();
+        let policy = CachePolicy::Ttl(Duration::from_secs(60));
+        let q = Query::new();
+
+        let guest = client.get::<usize>("/thing", &q, policy).await.unwrap();
+        assert_eq!(guest.data, 0);
+        for (idx, access_token) in ["fixture-account-a", "fixture-account-b"].into_iter().enumerate() {
+            tokens.set(Some(Token {
+                token_type: "Bearer".into(),
+                expires_in: 0,
+                access_token: access_token.into(),
+                refresh_token: String::new(),
+                timestamp: now_ms(),
+            })).unwrap();
+            let reply = client.get::<usize>("/thing", &q, policy).await.unwrap();
+            assert_eq!(reply.data, idx + 1);
+        }
+        tokens.set(None).unwrap();
+        let guest = client.get::<usize>("/thing", &q, policy).await.unwrap();
+        assert_eq!(guest.data, 0);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        serve.abort();
     }
 
     /// Spawns a mock API that answers 429 twice, then `{data: 42}`; checks headers.

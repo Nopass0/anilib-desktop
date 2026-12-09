@@ -22,7 +22,7 @@ pub const OAUTH_CLIENT_ID: &str = "1";
 /// Authorization server.
 pub const AUTH_SERVER: &str = "https://auth.lib.social";
 /// Callback registered for client 1; we intercept navigation to it and never load it.
-pub const REDIRECT_URI: &str = "https://v4.animelib.org/ru/front/auth/oauth/callback";
+pub const REDIRECT_URI: &str = "https://v5.animelib.org/ru/front/auth/oauth/callback";
 
 /// Stored OAuth token pair (same layout as the website's `localStorage["auth"].token`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

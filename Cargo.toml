@@ -8,7 +8,8 @@ publish = false
 [features]
 default = ["native-ui"]
 native-ui = ["dep:gpui"]
-offline-ai = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]
+offline-ai = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "dep:image", "dep:rayon"]
+cuda = ["offline-ai", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 
 [[bin]]
 name = "anilib-native"
@@ -18,6 +19,9 @@ required-features = ["native-ui"]
 [dependencies]
 axum = "0.8"
 bytes = "1"
+chacha20poly1305 = { version = "0.10", features = ["getrandom"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp"] }
+rayon = { version = "1", optional = true }
 futures-util = "0.3"
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }

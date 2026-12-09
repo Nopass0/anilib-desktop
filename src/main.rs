@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, path::PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -60,6 +60,23 @@ struct WindowState {
     content: Content,
 }
 
+/// Locate a cache reserved for the native client's public responses, never the old session.
+fn public_cache_dir() -> Option<PathBuf> {
+    fn absolute_var(key: &str) -> Option<PathBuf> {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    }
+    let root = if cfg!(target_os = "windows") {
+        absolute_var("LOCALAPPDATA").map(|p| p.join("Cache"))
+    } else if cfg!(target_os = "macos") {
+        absolute_var("HOME").map(|p| p.join("Library").join("Caches"))
+    } else {
+        absolute_var("XDG_CACHE_HOME").or_else(|| absolute_var("HOME").map(|p| p.join(".cache")))
+    };
+    root.map(|p| p.join("AniLibNative").join("public-api-v5"))
+}
+
 /// Open the native view and use a dedicated runtime for network and cache work.
 fn main() {
     let setup = (|| -> Result<_, Box<dyn std::error::Error>> {
@@ -67,7 +84,7 @@ fn main() {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let api = catalog::anonymous(ApiConfig::default())?;
+        let api = catalog::anonymous_with_cache(ApiConfig::default(), public_cache_dir())?;
         Ok((Arc::new(runtime), api))
     })();
     match setup {

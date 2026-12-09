@@ -1,6 +1,6 @@
 //! Read-only catalog and title orchestration for the GPUI client.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use crate::api::{
     AnimeApi,
@@ -26,9 +26,15 @@ pub struct Title {
 
 /// Construct an anonymous adapter. Never read or modify the incumbent application's credentials.
 pub fn anonymous(config: ApiConfig) -> AppResult<AnimeApi> {
-    Ok(AnimeApi::new(Arc::new(ApiClient::new(
+    anonymous_with_cache(config, None)
+}
+
+/// Construct an anonymous adapter with an optional directory for public API responses.
+pub fn anonymous_with_cache(config: ApiConfig, cache: Option<PathBuf>) -> AppResult<AnimeApi> {
+    Ok(AnimeApi::new(Arc::new(ApiClient::new_with_cache_dir(
         config,
         Arc::new(TokenStore::memory(None)),
+        cache,
     )?)))
 }
 
