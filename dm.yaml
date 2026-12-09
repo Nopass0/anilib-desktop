@@ -20,29 +20,30 @@ env_file: .env
 # Сервисы (микросервисы), которыми управляет Dev Manager.
 # ---------------------------------------------------------------------------
 services:
-  # API на Rust: будет запущен через `cargo run`, перезапускается при изменении .rs.
+  # Нативное приложение Tauri запускается из корня репозитория.
   desktop:
-    path: ./desktop/src-tauri
+    path: .
     language: rust
-    run: bun --bun tauri dev            # можно не указывать — определим по Cargo.toml
+    run: bun run app
     watch: false
     restart_on_change: true
     order: 10                   # запускается первым (меньше = раньше)
     delay_ms: 0
     tests:
-      cmd: cargo test
+      cmd: bun run test:rust
       on_change: true
     logs:
       enabled: true
       level: info
 
-  # Веб-фронтенд на TypeScript (Vite): `npm run dev` по умолчанию.
+  # Предпросмотр интерфейса в браузере; другой порт, чтобы не мешать Tauri.
   web:
     path: .
     language: bun
+    run: bun run dev --port 1421 --strictPort
     watch: true
     restart_on_change: true
-    order: 20                   # запускается после api
+    order: 20                   # запускается после desktop
     delay_ms: 500               # подождать полсекунды перед стартом
 
   # Пример сервиса в ОТДЕЛЬНОМ репозитории (multi-repo commit/push).
@@ -80,4 +81,4 @@ linter:
   auto_fix: false               # true — удалять неиспользуемый код автоматически
 
 aliases:
-  img: "cd desktop; bun --bun tauri icon .\app-icon.svg"
+  img: "bun run tauri icon ./app-icon.svg"
