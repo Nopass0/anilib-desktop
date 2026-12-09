@@ -88,6 +88,14 @@ jobs:
           }
           geometry_width() { xwininfo -id "$wid" | awk '/Width:/ {print $NF; exit}'; }
           wm_state() { xprop -id "$wid" _NET_WM_STATE; }
+          settled_click() {
+            local offset="$1" settled_width
+            sleep 0.45
+            settled_width=$(geometry_width)
+            xdotool mousemove --window "$wid" "$((settled_width-offset))" 20
+            sleep 0.24
+            xdotool click 1
+          }
           wait_until() {
             local i
             for i in $(seq 1 35); do
@@ -123,15 +131,15 @@ jobs:
             wait_until moved
             echo "PASS titlebar drag: start=$start_x,$start_y after=$(root_position)"
             w=$(geometry_width)
-            xdotool mousemove --window "$wid" "$((w-66))" 20 click 1
+            settled_click 66
             wait_until maximized
             echo "PASS maximize: $(wm_state)"
             w=$(geometry_width)
-            xdotool mousemove --window "$wid" "$((w-66))" 20 click 1
+            settled_click 66
             wait_until bash -c '[[ $(xprop -id "$1" _NET_WM_STATE) != *MAXIMIZED_* ]]' _ "$wid"
             echo "PASS restore: $(wm_state)"
             w=$(geometry_width)
-            xdotool mousemove --window "$wid" "$((w-110))" 20 click 1
+            settled_click 110
             wait_until hidden
             echo "PASS minimize: $(wm_state)"
             xdotool windowactivate --sync "$wid"
