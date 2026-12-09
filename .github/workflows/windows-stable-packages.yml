@@ -1,0 +1,159 @@
+name: AniLib stable / Windows installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [release/anilib-stable-build]
+    paths:
+      - '.github/workflows/windows-stable-packages.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # On main only a deliberate manual run packages the stable source.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/anilib-stable-build'
+    runs-on: windows-2022
+    timeout-minutes: 55
+    outputs:
+      artifact: ${{ steps.metadata.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Ensure Rust Windows x64 target
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Check stable identity and versions
+        id: metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $version = [string]$config.version
+          if ($config.identifier -ne 'org.anilib.desktop' -or $config.productName -ne 'AniLib') {
+            throw 'Wrong desktop identity for the stable build'
+          }
+          if ($version -cnotmatch '^\d+\.\d+\.\d+$' -or $package.version -ne $version) {
+            throw 'Expected matching stable Tauri and npm versions (major.minor.patch)'
+          }
+          $cargoPackage = (cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --locked --format-version 1 |
+            ConvertFrom-Json).packages | Where-Object name -eq 'anilib-desktop'
+          if ($LASTEXITCODE -ne 0 -or $cargoPackage.version -ne $version) {
+            throw 'Cargo application version does not match Tauri'
+          }
+          $channel = if ($Env:GITHUB_REF -eq 'refs/heads/main') { 'stable' } else { 'stable-candidate' }
+          "artifact=anilib-$channel-$version-windows-x64" >> $Env:GITHUB_OUTPUT
+          "ANILIB_VERSION=$version" >> $Env:GITHUB_ENV
+          "ANILIB_CHANNEL=$channel" >> $Env:GITHUB_ENV
+      - name: Build NSIS and MSI from locked dependencies
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis,msi -- --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri packaging failed' }
+      - name: Collect installers and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          $nsis = @(Get-ChildItem "$release/bundle/nsis" -File -Filter '*-setup.exe')
+          $msi = @(Get-ChildItem "$release/bundle/msi" -File -Filter '*.msi')
+          if ($nsis.Count -ne 1 -or $msi.Count -ne 1) { throw 'Expected one NSIS and one MSI installer' }
+          $null = New-Item -ItemType Directory -Path 'installer-artifacts'
+          $items = @($nsis[0], $msi[0])
+          foreach ($item in $items) {
+            if ($item.Length -eq 0 -or !$item.Name.Contains($Env:ANILIB_VERSION)) {
+              throw "Invalid installer: $($item.Name)"
+            }
+            Copy-Item -LiteralPath $item.FullName -Destination 'installer-artifacts'
+          }
+          $binary = Get-Item "$release/anilib-desktop.exe"
+          $items | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content 'installer-artifacts/SHA256SUMS.txt' -Encoding ascii
+          [ordered]@{
+            version = $Env:ANILIB_VERSION
+            channel = $Env:ANILIB_CHANNEL
+            architecture = 'x86_64'
+            commit = $Env:GITHUB_SHA
+            executableName = $binary.Name
+            executableSha256 = (Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash
+            publisherSigning = 'not configured by this workflow'
+          } | ConvertTo-Json | Set-Content 'installer-artifacts/build-info.json' -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.metadata.outputs.artifact }}
+          path: installer-artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  installer-smoke:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [nsis, msi]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+          path: installer-artifacts
+      - name: Verify and install on a fresh runner
+        shell: pwsh
+        env:
+          INSTALLER_FORMAT: ${{ matrix.installer }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = @(Get-Content installer-artifacts/SHA256SUMS.txt)
+          if ($manifest.Count -ne 2) { throw 'Expected exactly two installer checksums' }
+          $verified = @{}
+          foreach ($line in $manifest) {
+            if ($line -cnotmatch '^([a-f0-9]{64})  ([^/\\]+)$') { throw 'Invalid checksum manifest' }
+            $expectedHash, $fileName = $Matches[1], $Matches[2]
+            if ($verified.ContainsKey($fileName)) { throw "Duplicate checksum entry: $fileName" }
+            $hash = (Get-FileHash -LiteralPath (Join-Path 'installer-artifacts' $fileName) -Algorithm SHA256).Hash
+            if ($hash.ToLowerInvariant() -cne $expectedHash) { throw "Installer checksum mismatch: $line" }
+            $verified[$fileName] = $true
+          }
+          $info = Get-Content installer-artifacts/build-info.json -Raw | ConvertFrom-Json
+          if ($info.commit -ne $Env:GITHUB_SHA) { throw 'Installer came from a different commit' }
+          $location = Join-Path $Env:RUNNER_TEMP 'AniLibSmoke'
+          if (Test-Path -LiteralPath $location) { throw 'Expected a clean installer test directory' }
+          $filters = @{ nsis = '*-setup.exe'; msi = '*.msi' }
+          $installers = @(Get-ChildItem installer-artifacts -File -Filter $filters[$Env:INSTALLER_FORMAT])
+          if ($installers.Count -ne 1 -or !$verified.ContainsKey($installers[0].Name)) {
+            throw 'Selected installer is missing or has no verified checksum'
+          }
+          $installer = $installers[0]
+          if ($Env:INSTALLER_FORMAT -eq 'nsis') {
+            # NSIS requires /D= to be the last argument, without quotes.
+            $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$location" -Wait -PassThru
+          } else {
+            $log = Join-Path $Env:RUNNER_TEMP 'anilib-msi-install.log'
+            $arguments = "/i `"$($installer.FullName)`" /quiet /norestart INSTALLDIR=`"$location`" /L*v `"$log`""
+            $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          }
+          if ($process.ExitCode -ne 0) { throw "Installer failed with exit code $($process.ExitCode)" }
+          $binary = Join-Path $location $info.executableName
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+          if ($hash -cne $info.executableSha256) { throw 'Installed executable does not match the build' }
+          Write-Host "Verified installation to $location from $($installer.Name)"
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.installer == 'msi'
+        with:
+          name: anilib-windows-msi-install-log
+          path: ${{ runner.temp }}/anilib-msi-install.log
+          if-no-files-found: ignore
+          retention-days: 7
