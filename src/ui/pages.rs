@@ -126,7 +126,7 @@ impl WindowState {
             .child(div().h(px(7.0)).w(px(38.0)).mx(px(10.0)).mt(px(15.0)).rounded_full()
                 .bg(linear_gradient(0.0, linear_color_stop(rgb(swatch.accent), 0.0),
                     linear_color_stop(rgb(swatch.accent_end), 1.0))));
-        div().id(theme.id).tab_stop(true).w(px(width)).max_w_full().flex_none()
+        div().id(theme.id).focusable().tab_stop(true).w(px(width)).max_w_full().flex_none()
             .flex().flex_col().gap(px(7.0)).rounded(px(10.0)).cursor_pointer()
             .hover(|s| s.bg(rgb(palette.control))).focus(|s| s.bg(rgb(palette.hover)))
             .child(preview)
@@ -185,7 +185,7 @@ impl WindowState {
         let nav = div().flex().flex_none().flex_wrap().gap_1().p(px(6.0)).rounded(px(12.0))
             .bg(rgb(p.chrome)).border_1().border_color(rgb(p.border))
             .children(SECTIONS.iter().enumerate().map(|(i, (label, _, _))|
-                div().id(("settings-section", i)).tab_stop(true).cursor_pointer()
+                div().id(("settings-section", i)).focusable().tab_stop(true).cursor_pointer()
                     .h(px(27.0)).flex().items_center().px(px(11.0)).rounded(px(8.0))
                     .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.muted))
                     .hover(|d| d.bg(rgb(p.control)).text_color(rgb(p.text)))
@@ -412,7 +412,7 @@ impl WindowState {
             .bg(gpui::rgba(0xffffff09)).border_1().border_color(gpui::rgba(0xffffff14))
             .children(FeedFilter::ITEMS.into_iter().map(|(key, item, label, glyph)| {
                 let active = self.home_filter == item;
-                div().id(key).tab_stop(true).h(px(23.0)).px_2().rounded(px(5.0)).flex().gap_1()
+                div().id(key).focusable().tab_stop(true).h(px(23.0)).px_2().rounded(px(5.0)).flex().gap_1()
                     .items_center().cursor_pointer()
                     .text_size(px(12.0)).text_color(rgb(if active { p.text } else { p.muted }))
                     .when(active, |d| d.bg(gpui::rgba(0xffffff14)))

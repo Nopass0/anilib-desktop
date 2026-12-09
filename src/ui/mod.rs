@@ -254,6 +254,8 @@ impl WindowState {
     fn edit_theme_search(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.theme_search_focus.is_focused(window) { return; }
         let key = &event.keystroke;
+        // X11 may deliver Tab as text; allow the shell to move keyboard focus.
+        if key.key == "tab" { return; }
         if (key.modifiers.control || key.modifiers.platform) && key.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.append_theme_search(&text);
@@ -438,6 +440,8 @@ impl WindowState {
     fn edit_search(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.search_focus.is_focused(window) { return; }
         let key = &event.keystroke;
+        // X11 may deliver Tab as text; allow the shell to move keyboard focus.
+        if key.key == "tab" { return; }
         if (key.modifiers.control || key.modifiers.platform) && key.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.insert_search(&text);

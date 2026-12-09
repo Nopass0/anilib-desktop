@@ -110,7 +110,7 @@ pub(super) fn card_activation(
 ) -> Stateful<Div> {
     let bounds = ScrollHandle::new();
     let mouse_title = title.clone();
-    element.track_scroll(&bounds)
+    element.focusable().tab_stop(true).track_scroll(&bounds)
         .on_click(cx.listener(move |s, _, w, cx| {
             s.navigate(Route::Details(Box::new((*mouse_title).clone())), w, cx);
         }))

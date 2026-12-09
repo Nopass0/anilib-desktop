@@ -273,6 +273,7 @@ impl WindowState {
 
     fn edit_catalog_genre_query(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if k.key == "tab" { return; }
         if (k.modifiers.control || k.modifiers.platform) && k.key == "v" {
             if let Some(value) = cx.read_from_clipboard().and_then(|entry| entry.text()) {
                 let space = 80usize.saturating_sub(self.catalog_genre_query.chars().count());
