@@ -160,7 +160,7 @@ impl WindowState {
                         if maximized { "Восстановить" } else { "Развернуть" }, p)
                         .on_click(|_, w, _| { w.zoom_window(); w.refresh(); }))
                     .child(window_button("window-close", "close", "Закрыть", p)
-                        .on_click(|_, w, _| w.remove_window())))
+                        .on_click(|_, _, cx| cx.quit())))
             });
 
         div().relative().h(px(TITLEBAR)).flex_none().flex().items_center().gap_3().pl_3()
