@@ -4,7 +4,7 @@
  * @module pages/SettingsPage
  */
 import { useQuery } from "@tanstack/react-query";
-import { Captions, CheckCircle2, Clapperboard, HardDrive, Keyboard, Languages, LayoutGrid, Loader2, LogOut, Palette, PlayCircle, ScanText, Server, UserRound, XCircle } from "lucide-react";
+import { Captions, CheckCircle2, Clapperboard, Download, HardDrive, Keyboard, Languages, LayoutGrid, Loader2, LogOut, Palette, PlayCircle, ScanText, Server, Sparkles, UserRound, XCircle } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { CustomThemeEditor, THEMES, ThemeMock } from "../components/ThemePicker";
 import { randomThemeId } from "../lib/themes";
@@ -12,8 +12,11 @@ import { APP_SHORTCUTS } from "../components/GlobalHotkeys";
 import { Segmented, Switch } from "../components/ui";
 import { Slider } from "../components/Slider";
 import { MtCard } from "../components/MtCard";
+import { onBackend } from "../lib/events";
+import { formatBytes } from "../lib/format";
 import { ipc, toAppError } from "../lib/ipc";
-import type { Settings, TranslatorStatus } from "../lib/types";
+import { notifyDepthModelInstalled, setAdvanced3DInstalledHints, setUpscalerInstalledHint } from "../lib/parallax";
+import type { ModelProgress, ParallaxRenderMode, Settings, TranslatorStatus } from "../lib/types";
 import { useAuth } from "../state/auth";
 import { useSettings } from "../state/settings";
 import { useToast } from "../state/toast";
@@ -43,10 +46,6 @@ const SHORTCUTS: ReadonlyArray<[string, string]> = [
   ["Ctrl + K", "Поиск"],
 ];
 
-/**
- * Live preview of the subtitle style over a sample frame.
- * @param props.style Subtitle style.
- */
 function SubtitlePreview({ style }: { style: Settings["subtitles"] }): ReactNode {
   const words = ["Это", "лучший", "день", "в", "моей", "жизни!"];
   const [i, setI] = useState(0);
@@ -74,12 +73,6 @@ function SubtitlePreview({ style }: { style: Settings["subtitles"] }): ReactNode
   );
 }
 
-/**
- * One settings row.
- * @param props.title Title.
- * @param props.desc Description.
- * @param props.children Control.
- */
 function Row({ title, desc, children }: { title: string; desc?: ReactNode; children: ReactNode }): ReactNode {
   return (
     <div className="setting">
@@ -92,12 +85,6 @@ function Row({ title, desc, children }: { title: string; desc?: ReactNode; child
   );
 }
 
-/**
- * Card with a heading.
- * @param props.icon Icon component.
- * @param props.title Heading.
- * @param props.children Rows.
- */
 function Card({ icon: Icon, title, children }: { icon: typeof Palette; title: string; children: ReactNode }): ReactNode {
   return (
     <section className="glass panel">
@@ -112,27 +99,85 @@ function Card({ icon: Icon, title, children }: { icon: typeof Palette; title: st
   );
 }
 
-/**
- * Settings page.
- */
 export default function SettingsPage(): ReactNode {
   const { settings: s, update } = useSettings();
   const { user, logout, setDialogOpen } = useAuth();
   const toast = useToast();
   const ocr = useQuery({ queryKey: ["ocr-status"], queryFn: ipc.ocrStatus });
+  const mt = useQuery({ queryKey: ["mt-status"], queryFn: ipc.mtStatus });
   const [tr, setTr] = useState(s.translator);
   const [trStatus, setTrStatus] = useState<TranslatorStatus | null>(null);
   const [testing, setTesting] = useState(false);
+  const [themeQuery, setThemeQuery] = useState("");
 
-  /** Saves a patch. */
   const set = (patch: Partial<Settings>): void => void update(patch);
-  /** Patches the subtitle style. */
   const setSub = (patch: Partial<Settings["subtitles"]>): void => set({ subtitles: { ...s.subtitles, ...patch } });
-  /** Patches clip settings. */
   const setClip = (patch: Partial<Settings["clips"]>): void => set({ clips: { ...s.clips, ...patch } });
+  const setParallax = (patch: Partial<Settings["parallax"]>): void => set({ parallax: { ...s.parallax, ...patch } });
+  const setSakuga = (patch: Partial<Settings["sakuga"]>): void => set({ sakuga: { ...s.sakuga, ...patch } });
+  const setD3Smart = (patch: Partial<Settings["d3Smart"]>): void => set({ d3Smart: { ...s.d3Smart, ...patch } });
   const clipsDir = useQuery({ queryKey: ["clips-dir", s.clips.dir], queryFn: ipc.clipsDir });
 
-  /** Tests the local model server with the edited config. */
+  const depthState = mt.data?.models.find((m) => m.id === "depth");
+  const depthMiniState = mt.data?.models.find((m) => m.id === "depth-mini");
+  const mogeState = mt.data?.models.find((m) => m.id === "moge");
+  const triposrState = mt.data?.models.find((m) => m.id === "triposr");
+  const mogeInstalled = !!(mt.data?.mogeReady ?? mogeState?.installed);
+  const triposrInstalled = !!(mt.data?.triposrReady ?? triposrState?.installed);
+  const baseDepthInstalled = !!(depthState?.installed || depthMiniState?.installed);
+  const upscaleState = mt.data?.models.find((m) => m.id === "upscale");
+  const upscaleInstalled = !!(mt.data?.upscaleReady ?? upscaleState?.installed);
+  const decideState = mt.data?.models.find((m) => m.id === "decide");
+  const decideInstalled = !!(mt.data?.decideReady ?? decideState?.installed);
+  const [depthProgress, setDepthProgress] = useState<ModelProgress | null>(null);
+
+  useEffect(() => {
+    setUpscalerInstalledHint(upscaleInstalled);
+  }, [upscaleInstalled]);
+
+  useEffect(() => {
+    setAdvanced3DInstalledHints(mogeInstalled, triposrInstalled);
+  }, [mogeInstalled, triposrInstalled]);
+
+  useEffect(() => {
+    const a = onBackend("models://progress", (p) => {
+      if (
+        p.id !== "depth" &&
+        p.id !== "depth-mini" &&
+        p.id !== "moge" &&
+        p.id !== "triposr" &&
+        p.id !== "upscale" &&
+        p.id !== "decide"
+      )
+        return;
+      setDepthProgress(p.done ? null : p);
+      if (p.done) {
+        notifyDepthModelInstalled();
+        void mt.refetch();
+        const msg =
+          p.id === "upscale"
+            ? "Аниме-апскейлер установлен — чёткость 3D повышена"
+            : p.id === "decide"
+              ? "Модель решений D3-Edge установлена"
+              : p.id === "moge"
+                ? "Microsoft MoGe-2 установлена — метрическое 3D-облако и 3D-нормали активны"
+                : p.id === "triposr"
+                  ? "TripoSR установлена — 3D-реконструкция фигурок персонажей активна"
+                  : "Модель 3D-сцены установлена — мини 3D-сцены активны";
+        toast.show(msg, "success");
+      }
+    }).catch(() => () => undefined);
+    const b = onBackend("models://error", (e) => {
+      setDepthProgress(null);
+      void mt.refetch();
+      toast.show(`Ошибка загрузки модели: ${e.message}`, "error");
+    }).catch(() => () => undefined);
+    return () => {
+      void a.then((f) => f());
+      void b.then((f) => f());
+    };
+  }, [mt.refetch, toast]);
+
   const testTranslator = async (): Promise<void> => {
     setTesting(true);
     try {
@@ -141,6 +186,66 @@ export default function SettingsPage(): ReactNode {
       toast.show(toAppError(e).message, "error");
     } finally {
       setTesting(false);
+    }
+  };
+
+  /** Starts downloading the Depth Anything V2 FP32 model (~99 MB). */
+  const downloadDepth = async (): Promise<void> => {
+    try {
+      await ipc.depthDownload();
+      setDepthProgress({ id: "depth", file: "model.safetensors", received: 0, total: 0, overall: 0, done: false });
+    } catch (e) {
+      toast.show(toAppError(e).message, "error");
+    }
+  };
+
+  /** Starts downloading the quantized FP16 mini 3D scene model (~49.6 MB). */
+  const downloadDepthMini = async (): Promise<void> => {
+    try {
+      await ipc.depthMiniDownload();
+      setDepthProgress({ id: "depth-mini", file: "model.safetensors", received: 0, total: 0, overall: 0, done: false });
+    } catch (e) {
+      toast.show(toAppError(e).message, "error");
+    }
+  };
+
+  /** Starts downloading Microsoft MoGe-2 Normal FP16 (~200 MB). */
+  const downloadMoge = async (): Promise<void> => {
+    try {
+      await ipc.mogeDownload();
+      setDepthProgress({ id: "moge", file: "model.safetensors", received: 0, total: 0, overall: 0, done: false });
+    } catch (e) {
+      toast.show(toAppError(e).message, "error");
+    }
+  };
+
+  /** Starts downloading TripoSR (~1.6 GB) Triplane NeRF 3D character figure model. */
+  const downloadTriposr = async (): Promise<void> => {
+    try {
+      await ipc.triposrDownload();
+      setDepthProgress({ id: "triposr", file: "model.safetensors", received: 0, total: 0, overall: 0, done: false });
+    } catch (e) {
+      toast.show(toAppError(e).message, "error");
+    }
+  };
+
+  /** Starts downloading the compact Real-ESRGAN AnimeVideo-v3 upscaler (~2.5 MB). */
+  const downloadUpscale = async (): Promise<void> => {
+    try {
+      await ipc.upscaleDownload();
+      setDepthProgress({ id: "upscale", file: "model.safetensors", received: 0, total: 0, overall: 0, done: false });
+    } catch (e) {
+      toast.show(toAppError(e).message, "error");
+    }
+  };
+
+  /** Starts downloading the D3-Edge (`vllm-sr/d3-edge`) multimodal decision router. */
+  const downloadDecide = async (): Promise<void> => {
+    try {
+      await ipc.decideDownload();
+      setDepthProgress({ id: "decide", file: "readout.safetensors", received: 0, total: 0, overall: 0, done: false });
+    } catch (e) {
+      toast.show(toAppError(e).message, "error");
     }
   };
 
@@ -155,6 +260,7 @@ export default function SettingsPage(): ReactNode {
           ["play", "Просмотр"],
           ["subs", "Субтитры"],
           ["clips", "Клипы"],
+          ["parallax", "Параллакс"],
           ["store", "Хранилище"],
           ["ocr", "Распознавание"],
           ["keys", "Клавиши"],
@@ -167,9 +273,24 @@ export default function SettingsPage(): ReactNode {
       </nav>
 
       <div id="s-look" />
-      <Card icon={Palette} title="Оформление">
+      <Card icon={Palette} title={`Оформление (${THEMES.length} тем)`}>
+        <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
+          <input
+            className="input"
+            style={{ maxWidth: 280 }}
+            aria-label="Поиск темы"
+            placeholder="Поиск темы (Киото, Неон, Норд…)"
+            value={themeQuery}
+            onChange={(e) => setThemeQuery(e.target.value)}
+          />
+          {themeQuery ? (
+            <button type="button" className="btn ghost sm" onClick={() => setThemeQuery("")}>
+              Сбросить ({THEMES.filter((t) => `${t.name} ${t.desc}`.toLowerCase().includes(themeQuery.trim().toLowerCase())).length})
+            </button>
+          ) : null}
+        </div>
         <div className="theme-tiles settings-themes" role="radiogroup" aria-label="Тема">
-          {THEMES.map((t) => (
+          {THEMES.filter((t) => !themeQuery.trim() || `${t.name} ${t.desc}`.toLowerCase().includes(themeQuery.trim().toLowerCase())).map((t) => (
             <button key={t.id} role="radio" aria-checked={s.theme === t.id} aria-label={t.name} className="theme-tile" onClick={() => set({ theme: t.id })}>
               <ThemeMock t={t} height={86} />
               <span>
@@ -370,6 +491,342 @@ export default function SettingsPage(): ReactNode {
         </Row>
       </Card>
 
+      <div id="s-parallax" />
+      <Card icon={Sparkles} title="3D-параллакс, апскейл и дорисовка фона">
+        <Row
+          title="Ускорение нейросетей и шейдеров"
+          desc={mt.data?.computeBackend ? `Активный конвейер: ${mt.data.computeBackend}. Приоритет отдаётся GPU, с автоматическим фолбэком на многопоточный CPU.` : "Определяю вычислительный конвейер…"}
+        >
+          <Switch label="Приоритет GPU" checked={s.parallax.preferGpu} onChange={(v) => setParallax({ preferGpu: v })} />
+        </Row>
+        <Row
+          title="Базовая мини-модель 3D-глубины (Depth Anything V2)"
+          desc={
+            mt.isPending
+              ? "Проверяю…"
+              : baseDepthInstalled
+                ? `Установлена ${depthMiniState?.installed && !depthState?.installed ? "квантизированная мини-модель FP16" : "модель Depth Anything V2"} (${formatBytes((depthState?.bytes || depthMiniState?.bytes) ?? 0)}). Быстро запускает все 4 3D-режима даже на слабых ПК.`
+                : "Сверхлёгкая базовая модель (~50 МБ FP16 или ~99 МБ FP32) для мгновенной генерации 3D-сцен и фолбэка."
+          }
+        >
+          {baseDepthInstalled ? (
+            <span className="chip on">
+              <CheckCircle2 size={14} /> Установлена
+            </span>
+          ) : (
+            <>
+              <button className="btn sm primary" disabled={depthProgress !== null || mt.data?.downloading} onClick={() => void downloadDepthMini()}>
+                {depthProgress?.id === "depth-mini" ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Мини FP16 (~50 МБ)
+              </button>
+              <button className="btn sm" disabled={depthProgress !== null || mt.data?.downloading} onClick={() => void downloadDepth()}>
+                {depthProgress?.id === "depth" ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Полная (~99 МБ)
+              </button>
+            </>
+          )}
+        </Row>
+        <Row
+          title="Microsoft MoGe-2 Normal FP16 (от авторов TRELLIS)"
+          desc={
+            mt.isPending
+              ? "Проверяю…"
+              : mogeInstalled
+                ? `Установлена MoGe-2 FP16 (${formatBytes(mogeState?.bytes ?? 0)}): строит честное метрическое 3D-облако (X,Y,Z), угол камеры FOV, 3D-нормали и маску границ.`
+                : "Рекомендуемая 3D-модель (~200 МБ FP16) для режимов 1, 2 и 4: предсказывает реальные 3D-координаты, нормали поверхности и границы окклюзии."
+          }
+        >
+          {mogeInstalled ? (
+            <span className="chip on">
+              <CheckCircle2 size={14} /> Установлена
+            </span>
+          ) : (
+            <button className="btn sm primary" disabled={depthProgress !== null || mt.data?.downloading} onClick={() => void downloadMoge()}>
+              {depthProgress?.id === "moge" ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Скачать MoGe-2 (~200 МБ)
+            </button>
+          )}
+        </Row>
+        <Row
+          title="TripoSR Image-to-3D (Triplane NeRF для 3D-фигурок)"
+          desc={
+            mt.isPending
+              ? "Проверяю…"
+              : triposrInstalled
+                ? `Установлена TripoSR (${formatBytes(triposrState?.bytes ?? 0)}): реконструирует объёмный 3D-профиль главного персонажа на странице тайтла в режиме 3.`
+                : "Опциональная Triplane 3D-модель (~1.6 ГБ) для режима 3 («3D-фигурка»). Без неё режим 3 работает мгновенно на гибридном аниме-скульпторе."
+          }
+        >
+          {triposrInstalled ? (
+            <span className="chip on">
+              <CheckCircle2 size={14} /> Установлена
+            </span>
+          ) : (
+            <>
+              <span className="chip">Гибридный 3D-скульптор</span>
+              <button className="btn sm" disabled={depthProgress !== null || mt.data?.downloading} onClick={() => void downloadTriposr()}>
+                {depthProgress?.id === "triposr" ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Скачать TripoSR (~1.6 ГБ)
+              </button>
+            </>
+          )}
+        </Row>
+        <Row
+          title="Аниме-апскейлер (Real-ESRGAN AnimeVideo-v3)"
+          desc={
+            mt.isPending
+              ? "Проверяю…"
+              : upscaleInstalled
+                ? `Компактная нейросеть SRVGG (${formatBytes(upscaleState?.bytes ?? 0)}) + бикубический CAS-шейдер устраняют мыло при 3D-повороте.`
+                : "Лёгкая и быстрая нейросеть под аниме-арт (~2.5 МБ, летает даже на слабых ПК). Повышает чёткость контуров и убирает мыло."
+          }
+        >
+          {upscaleInstalled ? (
+            <span className="chip on">
+              <CheckCircle2 size={14} /> Установлена
+            </span>
+          ) : (
+            <>
+              <span className="chip">
+                <XCircle size={14} /> Нет
+              </span>
+              <button className="btn sm" disabled={depthProgress !== null || mt.data?.downloading} onClick={() => void downloadUpscale()}>
+                {depthProgress?.id === "upscale" ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Скачать (~2.5 МБ)
+              </button>
+            </>
+          )}
+        </Row>
+        <Row
+          title="Мини-модель решений D3-Edge (D3-Omni family)"
+          desc={
+            mt.isPending
+              ? "Проверяю…"
+              : decideInstalled
+                ? `Модель D3-Edge (${formatBytes(decideState?.bytes ?? 0)}) установлена и калибрует выбор режима 3D-сцены (логотип / крупный портрет / многоплановая сцена).`
+                : "Опциональная мультимодальная модель vllm-sr/d3-edge (~1.2 ГБ). Встроенный классификатор сцены работает мгновенно и без неё, подбирая режим под каждый постер."
+          }
+        >
+          {decideInstalled ? (
+            <span className="chip on">
+              <CheckCircle2 size={14} /> Установлена
+            </span>
+          ) : (
+            <>
+              <span className="chip">Встроенный авто-режим</span>
+              <button className="btn sm" disabled={depthProgress !== null || mt.data?.downloading} onClick={() => void downloadDecide()}>
+                {depthProgress?.id === "decide" ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Скачать D3-Edge
+              </button>
+            </>
+          )}
+        </Row>
+        {depthProgress && (
+          <div className="stack" style={{ gap: 6, padding: "4px 0 8px" }}>
+            <div className="progress">
+              <i style={{ width: `${Math.round(depthProgress.overall * 100)}%` }} />
+            </div>
+            <div className="dim" style={{ fontSize: 12 }}>
+              {depthProgress.received > 0
+                ? `${
+                    depthProgress.id === "upscale"
+                      ? "Real-ESRGAN AnimeVideo-v3"
+                      : depthProgress.id === "decide"
+                        ? "D3-Edge"
+                        : depthProgress.id === "moge"
+                          ? "Microsoft MoGe-2 FP16"
+                          : depthProgress.id === "triposr"
+                            ? "TripoSR Image-to-3D"
+                            : "Depth Anything V2"
+                  }: ${formatBytes(depthProgress.received)}${depthProgress.total ? ` из ${formatBytes(depthProgress.total)}` : ""} (${Math.round(depthProgress.overall * 100)}%)`
+                : "Подготовка загрузки модели…"}
+            </div>
+          </div>
+        )}
+        <Row title="Включить 3D-параллакс обложек" desc="Обычные обложки грузятся мгновенно и бесшовно оживают в 3D при движении мыши по окну.">
+          <Switch label="Параллакс" checked={s.parallax.enabled} onChange={(v) => setParallax({ enabled: v })} />
+        </Row>
+        <Row
+          title="Плавное авто-движение 3D без мыши"
+          desc="Когда курсор не двигается или находится вне окна, постеры и кадры на паузе мягко дышат по плавной 3D-орбите."
+        >
+          <Switch label="Авто-движение" checked={s.parallax.autoMotion ?? true} onChange={(v) => setParallax({ autoMotion: v })} />
+        </Row>
+        <Row title="Быстрые пресеты 3D" desc="Одним нажатием подстраивает глубину, сдвиг, натяжение и авто-орбиту под комфорт глаз.">
+          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setParallax({ enabled: true, intensity: 0.42, shift: 12, tension: 0.35, autoMotion: true })}
+            >
+              Мягкий
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setParallax({ enabled: true, intensity: 0.6, shift: 18, tension: 0.55, autoMotion: true })}
+            >
+              Сбалансированный
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setParallax({ enabled: true, intensity: 0.85, shift: 28, tension: 0.72, autoMotion: true })}
+            >
+              Объёмный 3D
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setParallax({ enabled: true, intensity: 0.5, shift: 14, tension: 0.3, autoMotion: true, pausedVideo: false })}
+            >
+              Только обложки
+            </button>
+          </div>
+        </Row>
+        <div className="setting" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+          <div>
+            <div className="setting-title">Тестовая лаборатория 3D-режимов (выберите архитектуру на лету)</div>
+            <div className="setting-desc">
+              Все 4 3D-архитектуры адаптированы под аниме-рисовку (без распила персонажей и растянутых лиц) и переключаются мгновенно.
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8 }} role="radiogroup" aria-label="Режим 3D">
+            {(
+              [
+                [
+                  "moge3d",
+                  "1 · MoGe-2 3D-облако",
+                  "Метрическое 3D-облако точек (X,Y,Z) + FOV камеры и отсечение границ без растяжек.",
+                ],
+                [
+                  "gsplat3d",
+                  "2 · Flash3D Splatting",
+                  "Двухслойный 3D Gaussian Splatting в WebGL2 с отдельным слоем 3D-гауссиан за силуэтами.",
+                ],
+                [
+                  "figure3d",
+                  "3 · 3D-фигурка (TripoSR)",
+                  "Выделенная объёмная 3D-фигурка персонажа с фаской и живой 3D-тенью над диорамой фона.",
+                ],
+                [
+                  "combo3d",
+                  "4 · Комбо: MoGe + 3DGS + Свет",
+                  "MoGe-2 геометрия + 3DGS задник + живой аниме Rim-Light и блики волос по 3D-нормалям.",
+                ],
+                [
+                  "parallax2d",
+                  "Классика · 2.5D",
+                  "Лёгкий 16-шаговый 2.5D ray-march шейдер для сравнения с полноценными 3D-режимами.",
+                ],
+              ] as ReadonlyArray<[ParallaxRenderMode, string, string]>
+            ).map(([val, title, hint]) => {
+              const cur = (s.parallax.renderMode === "scene3d" ? "moge3d" : s.parallax.renderMode) ?? "moge3d";
+              const active = cur === val;
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setParallax({ renderMode: val })}
+                  className="theme-tile"
+                  style={{
+                    textAlign: "left",
+                    padding: "10px 12px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                    borderColor: active ? "var(--accent)" : undefined,
+                  }}
+                >
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>{title}</span>
+                  <span className="dim" style={{ fontSize: 11.5, lineHeight: 1.35 }}>
+                    {hint}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <Row title="Параллакс превью серий" desc="Отдельно включает компактно кэшируемый 3D-эффект на миниатюрах серий на странице тайтла и в плеере.">
+          <Switch label="Превью серий" checked={s.parallax.episodeThumbs} onChange={(v) => setParallax({ episodeThumbs: v })} />
+        </Row>
+        <Row title="3D-параллакс серии на паузе" desc="Когда серия поставлена на паузу, текущий кадр плавно обретает 3D-глубину при движении мыши и мгновенно исчезает при продолжении просмотра.">
+          <Switch label="Серия на паузе" checked={s.parallax.pausedVideo} onChange={(v) => setParallax({ pausedVideo: v })} />
+        </Row>
+        <Row title="Умная глубина и дорисовка фона" desc="Отделяет персонажа от фона со стабилизацией пропорций лиц/голов и дорисовывает фон за силуэтом.">
+          <Switch label="Карта глубины" checked={s.parallax.useDepth} onChange={(v) => setParallax({ useDepth: v })} />
+        </Row>
+        <Row title="Аниме-апскейл и защита от мыла" desc="Быстрый нейросетевой апскейл низких превью + 5-tap бикубическая Catmull-Rom фильтрация и CAS без нарушения пропорций.">
+          <Switch label="Аниме-апскейл" checked={s.parallax.upscale} onChange={(v) => setParallax({ upscale: v })} />
+        </Row>
+        <Row
+          title="ИИ-подбор слоёв, эффектов и натяжения"
+          desc="Делит сцену на 4 дискретных аниме-слоя (фон / второй план / герой / передний реквизит) без распила фигур и подбирает эффект под каждый постер (неон, тёплый блик, голография, межслойная тень)."
+        >
+          <Switch label="Авто-эффекты ИИ" checked={s.parallax.autoEffects ?? true} onChange={(v) => setParallax({ autoEffects: v })} />
+        </Row>
+        <Row
+          title={`Натяжение и упругость слоёв: ${Math.round((s.parallax.tension ?? 0.55) * 100)}%`}
+          desc="Низкое — мягкое плавающее скольжение портретов; высокое — упругая пружина с живым откликом слоёв."
+        >
+          <div style={{ width: 220 }}>
+            <Slider bare label="Натяжение параллакса" min={0} max={1} step={0.05} value={s.parallax.tension ?? 0.55} onChange={(v) => setParallax({ tension: v })} />
+          </div>
+        </Row>
+        <Row title={`Интенсивность: ${Math.round(s.parallax.intensity * 100)}%`}>
+          <div style={{ width: 220 }}>
+            <Slider bare label="Интенсивность параллакса" min={0} max={1} step={0.02} value={s.parallax.intensity} onChange={(v) => setParallax({ intensity: v })} />
+          </div>
+        </Row>
+        <Row title={`Амплитуда: ${Math.round(s.parallax.shift)} px`} desc="Максимальное смещение обложки при уходе курсора к краю.">
+          <div style={{ width: 220 }}>
+            <Slider bare label="Амплитуда параллакса" min={0} max={60} step={1} value={s.parallax.shift} onChange={(v) => setParallax({ shift: v })} />
+          </div>
+        </Row>
+      </Card>
+
+      <Card icon={PlayCircle} title="Сакуга-движок v3 · Плавная анимация без гостинга (FSR + Anime4K)">
+        <Row
+          title="Включить Сакуга-движок в видеоплеере"
+          desc="Распознаёт дубли кадров в аниме-рисовке (12 -> 60+ fps), сглаживает 3-этапный поток и отсекает ореолы гостинга на контурах."
+        >
+          <Switch label="Сакуга-движок" checked={s.sakuga.enabled} onChange={(v) => setSakuga({ enabled: v })} />
+        </Row>
+        <Row
+          title={`Генерация промежуточных кадров (FSR Motion): ${Math.round(s.sakuga.interpolation * 100)}%`}
+          desc="Синтезирует плавные фазы между реальными рисунками анимации, автоматически отключаясь на резких склейках."
+        >
+          <div style={{ width: 220 }}>
+            <Slider bare label="Плавность кадров Сакуга" min={0} max={1} step={0.05} value={s.sakuga.interpolation} onChange={(v) => setSakuga({ interpolation: v })} />
+          </div>
+        </Row>
+        <Row
+          title={`Аниме-нейрорендеринг линий (Anime4K + FSR RCAS): ${Math.round(s.sakuga.upscale * 100)}%`}
+          desc="Утончает контуры рисовки и повышает чёткость видеопотока до нативного разрешения экрана без ореолов."
+        >
+          <div style={{ width: 220 }}>
+            <Slider bare label="Нейрорендеринг линий Сакуга" min={0} max={1} step={0.05} value={s.sakuga.upscale} onChange={(v) => setSakuga({ upscale: v })} />
+          </div>
+        </Row>
+      </Card>
+
+      <Card icon={Sparkles} title="D3-Omni · Умные фичи просмотра (в реальном времени)">
+        <Row
+          title="D3 Action Boost (чёткость динамичных сцен)"
+          desc="Автоматически усиливает резкость туши Anime4K именно в быстрых экшен-эпизодах, не перешарпливая спокойные планы."
+        >
+          <Switch label="Action Boost" checked={s.d3Smart?.actionBoost ?? true} onChange={(v) => setD3Smart({ actionBoost: v })} />
+        </Row>
+        <Row
+          title="D3 Flash Guard (защита глаз от вспышек)"
+          desc="Мягко компрессирует резкие белые строб-вспышки на экране без затемнения обычных кадров."
+        >
+          <Switch label="Flash Guard" checked={s.d3Smart?.flashGuard ?? true} onChange={(v) => setD3Smart({ flashGuard: v })} />
+        </Row>
+        <Row
+          title="D3 Ambilight (живая подсветка вокруг плеера)"
+          desc="Синхронизирует мягкое фоновое свечение рамки плеера с основной палитрой текущей сцены аниме."
+        >
+          <Switch label="Ambilight" checked={s.d3Smart?.ambilight ?? true} onChange={(v) => setD3Smart({ ambilight: v })} />
+        </Row>
+      </Card>
+
       <div id="s-store" />
       <Card icon={HardDrive} title="Хранилище и уведомления">
         <Row title={s.cacheMaxAgeDays ? `Удалять непросмотренный кэш через ${s.cacheMaxAgeDays} дн.` : "Автоочистка кэша выключена"}>
@@ -497,6 +954,11 @@ export default function SettingsPage(): ReactNode {
 
       <div id="s-acc" />
       <Card icon={UserRound} title="Аккаунт">
+        <Row title="Мастер первичной настройки" desc="Заново пройти шаги выбора темы, авторизации AniLib, превью 3D и загрузки ИИ-моделей.">
+          <button type="button" className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("anilib:open-onboarding"))}>
+            Открыть мастер
+          </button>
+        </Row>
         {user ? (
           <Row title={user.username} desc={`ID ${user.id}`}>
             <button className="btn danger" onClick={() => void logout()}>

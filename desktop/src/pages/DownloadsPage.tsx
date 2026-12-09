@@ -36,7 +36,7 @@ function Row({ r }: { r: DownloadRecord }): ReactNode {
   const act = (fn: () => Promise<unknown>): void => void fn().catch((e: unknown) => toast.show(toAppError(e).message, "error"));
   return (
     <div className="glass panel row" style={{ gap: 14, padding: 12 }}>
-      <Img src={r.cover} className="dl-cover" />
+      <Img src={r.cover} className="dl-cover" priority="low" />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontWeight: 600 }}>
           {r.title} · {r.episodeNumber} серия

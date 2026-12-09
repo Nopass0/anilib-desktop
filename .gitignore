@@ -5,3 +5,5 @@ cookies.json
 auth.json
 out
 target
+dist
+/dist

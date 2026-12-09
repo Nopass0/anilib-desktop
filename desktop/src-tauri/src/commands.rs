@@ -52,15 +52,27 @@ pub struct AppState {
     pub openings: crate::openings::OpeningStore,
 }
 
-/// Installed state of the built-in translation models.
+/// Installed state of the built-in offline models (translators + cover depth + anime upscaler).
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MtStatus {
     /// Per-model state.
     pub models: Vec<ModelState>,
-    /// All models installed.
+    /// All translation models (`ja-en` + `en-ru`) installed.
     pub ready: bool,
-    /// A download is running.
+    /// Any 3D geometry model (`moge`, `depth`, or `depth-mini`) installed.
+    pub depth_ready: bool,
+    /// Microsoft MoGe-2 Normal FP16 (`moge`) installed.
+    pub moge_ready: bool,
+    /// TripoSR 3D character figure model (`triposr`) installed.
+    pub triposr_ready: bool,
+    /// Real-ESRGAN AnimeVideo-v3 model (`upscale`) installed.
+    pub upscale_ready: bool,
+    /// D3-Edge (`vllm-sr/d3-edge`) multimodal decision model (`decide`) installed.
+    pub decide_ready: bool,
+    /// Active ML compute backend description (`GPU` vs multi-threaded `CPU`).
+    pub compute_backend: String,
+    /// A model download is currently running.
     pub downloading: bool,
 }
 
@@ -87,6 +99,14 @@ pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> AppResult
         state.media.set_downloads_dir(dir.into());
     }
     Ok(s)
+}
+
+// ───────────────────────────── support ─────────────────────────────
+
+#[tauri::command]
+pub fn open_devtools(window: tauri::WebviewWindow) {
+    #[cfg(debug_assertions)]
+    window.open_devtools();
 }
 
 // ───────────────────────────── auth ─────────────────────────────
@@ -310,6 +330,21 @@ pub fn image_base(state: State<'_, AppState>) -> AppResult<String> {
     state.media.image_base().ok_or_else(|| AppError::Other("сервер картинок не запущен".into()))
 }
 
+/// Prefix of cover depth-map URLs (`…/depth?u=`); the UI appends `encodeURIComponent(url)`.
+///
+/// # Errors
+/// [`AppError::Other`] if the local server is not running.
+#[tauri::command]
+pub fn depth_base(state: State<'_, AppState>) -> AppResult<String> {
+    state.media.depth_base().ok_or_else(|| AppError::Other("сервер глубины не запущен".into()))
+}
+
+/// Base URL (`http://127.0.0.1:<port>/<token>`) for `.anlp` 3D parallax routes (`/parallax`, `/parallax-thumb`, `/parallax-frame`).
+#[tauri::command]
+pub fn parallax_base(state: State<'_, AppState>) -> AppResult<String> {
+    state.media.parallax_base().ok_or_else(|| AppError::Other("сервер параллакса не запущен".into()))
+}
+
 /// Opens a source through the local proxy.
 ///
 /// # Arguments
@@ -513,29 +548,99 @@ pub async fn translate_texts(state: State<'_, AppState>, texts: Vec<String>, sou
     }
 }
 
-/// State of the built-in translation models.
+/// State of the built-in offline models (translators + cover depth + anime upscaler).
 #[tauri::command]
 pub fn mt_status(state: State<'_, AppState>) -> MtStatus {
-    let models = crate::mt::models::status(state.builtin_mt.root());
+    let root = state.builtin_mt.root();
+    let models = crate::mt::models::status(root);
+    let prefer_gpu = state.settings.get().parallax.prefer_gpu;
     MtStatus {
-        ready: models.iter().all(|m| m.installed),
+        ready: crate::mt::models::translator_ready(root),
+        depth_ready: crate::mt::models::depth_ready(root),
+        moge_ready: crate::mt::models::moge_ready(root),
+        triposr_ready: crate::mt::models::triposr_ready(root),
+        upscale_ready: crate::mt::models::upscale_ready(root),
+        decide_ready: crate::mt::models::decide_ready(root),
+        compute_backend: crate::parallax::compute_backend_label(prefer_gpu),
         models,
         downloading: state.mt_downloading.load(std::sync::atomic::Ordering::SeqCst),
     }
 }
 
-/// Starts downloading the built-in models (progress: `models://progress`, errors: `models://error`).
+#[derive(Clone, Copy)]
+enum DownloadKind {
+    Translators,
+    Depth,
+    DepthMini,
+    Moge,
+    Triposr,
+    Upscale,
+    Decide,
+}
+
+/// Starts downloading the built-in translation models (`ja-en` + `en-ru`).
 #[tauri::command]
 pub async fn mt_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::Translators)
+}
+
+/// Starts downloading the Depth Anything V2 FP32 model (~99 MB).
+#[tauri::command]
+pub async fn depth_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::Depth)
+}
+
+/// Starts downloading the quantized FP16 mini 3D scene model (~49.6 MB).
+#[tauri::command]
+pub async fn depth_mini_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::DepthMini)
+}
+
+/// Starts downloading Microsoft MoGe-2 Normal FP16 (~200 MB, metric 3D point cloud + normals).
+#[tauri::command]
+pub async fn moge_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::Moge)
+}
+
+/// Starts downloading TripoSR (~1.6 GB, Triplane NeRF single-image 3D figure model).
+#[tauri::command]
+pub async fn triposr_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::Triposr)
+}
+
+/// Starts downloading the compact Real-ESRGAN AnimeVideo-v3 super-resolution model (~2.5 MB).
+#[tauri::command]
+pub async fn upscale_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::Upscale)
+}
+
+/// Starts downloading the D3-Edge (`vllm-sr/d3-edge`) multimodal decision model.
+#[tauri::command]
+pub async fn decide_download(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    spawn_model_download(&app, &state, DownloadKind::Decide)
+}
+
+/// Shared background downloader for offline ML models (`models://progress` & `models://error`).
+fn spawn_model_download(app: &AppHandle, state: &State<'_, AppState>, kind: DownloadKind) -> AppResult<()> {
     use std::sync::atomic::Ordering;
     if state.mt_downloading.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
     let root = state.builtin_mt.root().to_path_buf();
     let http = state.media.http().clone();
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let sink = TauriSink(app.clone());
-        let r = crate::mt::models::download_all(&root, &http, |p| sink.emit_json("models://progress", serde_json::to_value(&p).unwrap_or_default())).await;
+        let report = |p| sink.emit_json("models://progress", serde_json::to_value(&p).unwrap_or_default());
+        let r = match kind {
+            DownloadKind::Translators => crate::mt::models::download_translators(&root, &http, report).await,
+            DownloadKind::Depth => crate::mt::models::download_depth(&root, &http, report).await,
+            DownloadKind::DepthMini => crate::mt::models::download_depth_mini(&root, &http, report).await,
+            DownloadKind::Moge => crate::mt::models::download_moge(&root, &http, report).await,
+            DownloadKind::Triposr => crate::mt::models::download_triposr(&root, &http, report).await,
+            DownloadKind::Upscale => crate::mt::models::download_upscale(&root, &http, report).await,
+            DownloadKind::Decide => crate::mt::models::download_decide(&root, &http, report).await,
+        };
         if let Err(e) = r {
             sink.emit_json("models://error", serde_json::json!({ "message": e.to_string() }));
         }

@@ -133,7 +133,12 @@ export const ipc = {
 
   // media
   /** @returns Prefix of proxied image URLs. */
+  /** @returns Prefix for proxied images (`…/img?u=`). */
   imageBase: (): Promise<string> => call("image_base"),
+  /** @returns Prefix for cached/computed cover depth maps (`…/depth?u=`). */
+  depthBase: (): Promise<string> => call("depth_base"),
+  /** @returns Base URL (`http://127.0.0.1:<port>/<token>`) for `.anlp` 3D parallax routes. */
+  parallaxBase: (): Promise<string> => call("parallax_base"),
   /** @param videoDomain Server id. @param href Relative path. @returns Absolute URL. */
   resolveVideo: (videoDomain: string | null, href: string): Promise<string> => call("media_resolve", { videoDomain, href }),
   /** @param url Direct URL. @returns Local stream info. */
@@ -196,8 +201,20 @@ export const ipc = {
 
   /** @returns Built-in translator models state. */
   mtStatus: (): Promise<MtStatus> => call("mt_status"),
-  /** Starts downloading built-in models (progress via `models://progress`). */
+  /** Starts downloading built-in translator models (progress via `models://progress`). */
   mtDownload: (): Promise<void> => call("mt_download"),
+  /** Starts downloading the Depth Anything V2 FP32 model (~99 MB, progress via `models://progress`). */
+  depthDownload: (): Promise<void> => call("depth_download"),
+  /** Starts downloading the quantized FP16 mini 3D scene model (~50 MB, progress via `models://progress`). */
+  depthMiniDownload: (): Promise<void> => call("depth_mini_download"),
+  /** Starts downloading Microsoft MoGe-2 Normal FP16 (~200 MB, metric 3D point cloud + 3D normals). */
+  mogeDownload: (): Promise<void> => call("moge_download"),
+  /** Starts downloading TripoSR (~1.6 GB, Triplane NeRF single-image 3D character figure model). */
+  triposrDownload: (): Promise<void> => call("triposr_download"),
+  /** Starts downloading the compact Real-ESRGAN AnimeVideo-v3 upscaler (~2.5 MB, progress via `models://progress`). */
+  upscaleDownload: (): Promise<void> => call("upscale_download"),
+  /** Starts downloading the D3-Edge (`vllm-sr/d3-edge`) multimodal decision model (progress via `models://progress`). */
+  decideDownload: (): Promise<void> => call("decide_download"),
 
   // comments / checkpoints / thumbnails
   /**

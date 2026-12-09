@@ -47,7 +47,7 @@ export async function loadCookiesFile(path: string): Promise<CookieEntry[]> {
 /**
  * Build a `Cookie:` header value for a host, skipping expired and non-matching cookies.
  * @param cookies Cookie list.
- * @param host Target hostname, e.g. `v4.animelib.org`.
+ * @param host Target hostname, e.g. `v5.animelib.org`.
  * @returns Header value (`a=1; b=2`), empty when nothing matches.
  */
 export function cookieHeader(cookies: CookieEntry[], host: string): string {

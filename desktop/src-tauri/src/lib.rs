@@ -23,8 +23,10 @@ pub mod mt;
 pub mod net;
 pub mod ocr;
 pub mod openings;
+pub mod parallax;
 pub mod settings;
 pub mod translate;
+pub mod crypto;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,7 +54,7 @@ pub fn run() {
             let settings = settings::SettingsStore::load(&data.join("settings.json"));
             let s = settings.get();
             let tokens = Arc::new(auth::TokenStore::load(&data.join("auth.json")));
-            let client = Arc::new(net::ApiClient::new(net::ApiConfig::default(), tokens)?);
+            let client = Arc::new(net::ApiClient::new_with_cache_dir(net::ApiConfig::default(), tokens, Some(cache.join("api")))?);
             let downloads_dir = s.downloads_dir.clone().map(PathBuf::from).unwrap_or_else(|| videos.join("AniLib"));
             let media = media::MediaManager::new(
                 cache.join("media"),
@@ -61,7 +63,9 @@ pub fn run() {
                 s.media_tuning(),
                 Arc::new(events::TauriSink(app.handle().clone())),
             );
+            let models_dir = data.join("models");
             media.set_user_dir(data.join("userimg"));
+            media.set_depth_service(parallax::DepthService::spawn(models_dir.clone(), media.depth_dir()));
             // Start the streaming server, the progress ticker and resume unfinished downloads
             // inside the async runtime (they spawn tokio tasks).
             let m = media.clone();
@@ -72,14 +76,20 @@ pub fn run() {
                 Ok::<(), error::AppError>(())
             })?;
 
+            let api = api::AnimeApi::new(client);
+            let api_warm = api.clone();
+            tauri::async_runtime::spawn(async move {
+                api_warm.warmup().await;
+            });
+
             app.manage(AppState {
-                api: api::AnimeApi::new(client),
+                api,
                 media,
                 ocr: ocr::OcrService::new(),
                 translator: translate::Translator::new(),
                 settings,
                 history: library::History::load(&data.join("history.json")),
-                builtin_mt: mt::BuiltinTranslator::spawn(data.join("models")),
+                builtin_mt: mt::BuiltinTranslator::spawn(models_dir),
                 mt_downloading: std::sync::atomic::AtomicBool::new(false),
                 checkpoints: checkpoints::CheckpointStore::load(&data.join("checkpoints.json")),
                 clips: clips::ClipStore::load(&data.join("clips.json")),
@@ -90,6 +100,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::settings_get,
             commands::settings_set,
+            commands::open_devtools,
             commands::auth_status,
             commands::auth_login,
             commands::auth_import,
@@ -108,6 +119,8 @@ pub fn run() {
             commands::api_remove_bookmark,
             commands::media_resolve,
             commands::image_base,
+            commands::depth_base,
+            commands::parallax_base,
             commands::media_open,
             commands::media_progress,
             commands::media_prefetch,
@@ -129,6 +142,12 @@ pub fn run() {
             commands::translator_status,
             commands::mt_status,
             commands::mt_download,
+            commands::depth_download,
+            commands::depth_mini_download,
+            commands::moge_download,
+            commands::triposr_download,
+            commands::upscale_download,
+            commands::decide_download,
             commands::api_comments,
             commands::checkpoint_add,
             commands::checkpoint_list,

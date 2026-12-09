@@ -34,6 +34,7 @@ export function MtCard({ translator, onEngine }: MtCardProps): ReactNode {
 
   useEffect(() => {
     const a = onBackend("models://progress", (p) => {
+      if (p.id !== "ja-en" && p.id !== "en-ru") return;
       setProgress(p);
       if (p.done) {
         setProgress(null);
@@ -81,13 +82,15 @@ export function MtCard({ translator, onEngine }: MtCardProps): ReactNode {
           <div className="setting-desc">
             Нейросети OPUS-MT работают прямо внутри приложения на Rust: без интернета и без сторонних программ. Японский переводится через английский. Нужно один раз скачать модели (~600 МБ).
           </div>
-          {(status.data?.models ?? []).map((m) => (
-            <div key={m.id} className="row" style={{ gap: 8 }}>
-              {m.installed ? <CheckCircle2 size={15} color="var(--success)" /> : <Languages size={15} className="dim" />}
-              <span style={{ flex: 1 }}>{NAMES[m.id] ?? m.id}</span>
-              <span className="dim">{m.installed ? formatBytes(m.bytes) : "не скачана"}</span>
-            </div>
-          ))}
+          {(status.data?.models ?? [])
+            .filter((m) => m.id === "ja-en" || m.id === "en-ru")
+            .map((m) => (
+              <div key={m.id} className="row" style={{ gap: 8 }}>
+                {m.installed ? <CheckCircle2 size={15} color="var(--success)" /> : <Languages size={15} className="dim" />}
+                <span style={{ flex: 1 }}>{NAMES[m.id] ?? m.id}</span>
+                <span className="dim">{m.installed ? formatBytes(m.bytes) : "не скачана"}</span>
+              </div>
+            ))}
           {busy ? (
             <div className="stack" style={{ gap: 6 }}>
               <div className="progress">

@@ -361,8 +361,51 @@
 .player.filtered .p-gl {
   display: block;
 }
+.player.sakuga-on .p-gl {
+  display: none;
+}
+.p-sakuga {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  display: none;
+}
+.player.sakuga-on .p-sakuga {
+  display: block;
+}
+.p-paused-parallax {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  display: block;
+  opacity: 0;
+  transition: opacity 240ms var(--ease);
+}
+.p-paused-parallax.is-ready {
+  opacity: 1;
+}
+.player.night .p-paused-parallax {
+  filter: sepia(0.18) saturate(0.88) brightness(0.92);
+}
 .player.filtered video {
   opacity: 0;
+}
+.player.ambilight {
+  box-shadow:
+    0 0 68px -10px color-mix(in srgb, var(--player-glow, var(--accent)) 42%, transparent),
+    var(--shadow),
+    0 0 0 1px var(--glass-border);
+  transition: box-shadow 360ms ease;
+}
+.player.ambilight:fullscreen {
+  box-shadow: none;
 }
 .seek-marker {
   position: absolute;

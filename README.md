@@ -8,7 +8,7 @@
 | Что | Значение |
 |---|---|
 | База | `https://api.cdnlibs.org/api` |
-| Заголовки | `Site-Id: 5` (аниме), реалистичный `User-Agent` (иначе DDoS-Guard отдаёт HTML 403), `Origin/Referer: https://v4.animelib.org` |
+| Заголовки | `Site-Id: 5` (аниме), реалистичный `User-Agent` (иначе DDoS-Guard отдаёт HTML 403), `Origin/Referer: https://v5.animelib.org` |
 | Авторизация | OAuth2 (code + PKCE, client_id=1). Токен: `Authorization: Bearer <access_token>`. **Одних cookie недостаточно** — токен лежит в `localStorage["auth"]` |
 | Пагинация | `page`, 60 элементов; `seed` держит порядок стабильным; `links.next` / `meta.has_next_page` |
 

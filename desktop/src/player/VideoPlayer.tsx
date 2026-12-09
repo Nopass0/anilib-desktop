@@ -8,7 +8,7 @@
  * @module player/VideoPlayer
  */
 import {
-  Bookmark, Camera, Captions, Download, Gauge, Languages, Maximize, Minimize, MoreHorizontal, Pause, PictureInPicture2, Play, RectangleHorizontal,
+  Bookmark, Camera, Captions, Download, Gauge, Languages, Layers, Maximize, Minimize, MoreHorizontal, Pause, PictureInPicture2, Play, RectangleHorizontal,
   AudioLines, Lightbulb, Scissors, LightbulbOff, PictureInPicture, RotateCcw, SkipBack, SkipForward, SlidersHorizontal, Volume1, Volume2, VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -26,6 +26,9 @@ import type { Cue, SubtitleStyle } from "../lib/subtitles";
 import { useContextMenu } from "../state/contextMenu";
 import { useGlFilter } from "./useGlFilter";
 import { OcrOverlay } from "./OcrOverlay";
+import { PausedParallax } from "./PausedParallax";
+import { useSakugaEngine } from "./SakugaEngine";
+import { useOptionalSettings, useSettings } from "../state/settings";
 import { SeekBar } from "./SeekBar";
 import { useOcr } from "./useOcr";
 
@@ -173,7 +176,35 @@ export function VideoPlayer(props: VideoPlayerProps): ReactNode {
 
   const ocr = useOcr(video, { enabled: ocrOn && !!streamUrl, intervalMs: props.ocr.intervalMs, maxWidth: props.ocr.maxWidth, translate: props.ocr.autoTranslate });
   const [glCanvas, setGlCanvas] = useState<HTMLCanvasElement | null>(null);
-  const gl = useGlFilter(video, glCanvas, props.filter);
+  const [sakugaCanvas, setSakugaCanvas] = useState<HTMLCanvasElement | null>(null);
+  const appSettings = useOptionalSettings();
+  const sakugaCtx = (() => {
+    try {
+      return useSettings();
+    } catch {
+      return null;
+    }
+  })();
+  const wantSakuga = appSettings.sakuga.enabled && (appSettings.sakuga.interpolation > 0.01 || appSettings.sakuga.upscale > 0.01);
+  // Suspend `useGlFilter` whenever Sakuga is active so `<video>` is NEVER uploaded to two WebGL2 contexts at once!
+  const gl = useGlFilter(video, glCanvas, wantSakuga ? { ...props.filter, enabled: false, autoNight: false } : props.filter);
+  const nightHour = new Date().getHours();
+  const sakugaNight = !props.filter.enabled && props.filter.autoNight && (nightHour >= 22 || nightHour < 6);
+  const handleAmbientGlow = useCallback((rgb: string | null) => {
+    const el = root.current;
+    if (!el) return;
+    if (rgb) el.style.setProperty("--player-glow", rgb);
+    else el.style.removeProperty("--player-glow");
+  }, []);
+  const sakugaActive = useSakugaEngine(
+    video,
+    sakugaCanvas,
+    appSettings.sakuga,
+    playing,
+    sakugaNight,
+    appSettings.d3Smart,
+    handleAmbientGlow,
+  );
   const [resumeChip, setResumeChip] = useState<number | null>(null);
   const ctx = useContextMenu();
   const { onAutoNight, resumedFrom } = props;
@@ -419,6 +450,32 @@ export function VideoPlayer(props: VideoPlayerProps): ReactNode {
     ...(props.onCheckpoint ? [{ key: "mark", label: "Поставить метку (B)", icon: <Bookmark size={17} />, run: () => run("checkpoint") }] : []),
     ...(props.onToggleAudio ? [{ key: "audio", label: "Звук и эквалайзер", icon: <AudioLines size={17} />, on: !!props.audioOpen, run: props.onToggleAudio }] : []),
     ...(props.onToggleFilters ? [{ key: "picture", label: "Изображение", icon: <SlidersHorizontal size={17} />, on: !!props.filtersOpen, run: props.onToggleFilters }] : []),
+    ...(sakugaCtx
+      ? [
+          {
+            key: "sakuga",
+            label: "Сакуга-движок: интерполяция + FSR (эксп.)",
+            icon: <Gauge size={17} />,
+            on: appSettings.sakuga.enabled,
+            run: () => {
+              const next = !appSettings.sakuga.enabled;
+              void sakugaCtx.update({ sakuga: { ...appSettings.sakuga, enabled: next } });
+              showFlash(next ? "Сакуга-движок вкл." : "Сакуга-движок выкл.");
+            },
+          },
+          {
+            key: "paused3d",
+            label: "3D-параллакс серии на паузе",
+            icon: <Layers size={17} />,
+            on: appSettings.parallax.enabled && appSettings.parallax.pausedVideo,
+            run: () => {
+              const next = !(appSettings.parallax.enabled && appSettings.parallax.pausedVideo);
+              void sakugaCtx.update({ parallax: { ...appSettings.parallax, enabled: appSettings.parallax.enabled || next, pausedVideo: next } });
+              showFlash(next ? "3D на паузе вкл." : "3D на паузе выкл.");
+            },
+          },
+        ]
+      : []),
     { key: "ocr", label: "Перевод надписей (T)", icon: <Languages size={18} />, on: ocrOn, run: () => run("ocr") },
     ...(props.onClipMode ? [{ key: "clip", label: "Клип / монтаж (X)", icon: <Scissors size={17} />, on: !!props.clip, run: props.onClipMode }] : []),
     ...(props.onDownload ? [{ key: "dl", label: "Скачать серию", icon: <Download size={18} />, run: props.onDownload }] : []),
@@ -441,7 +498,7 @@ export function VideoPlayer(props: VideoPlayerProps): ReactNode {
   return (
     <div
       ref={root}
-      className={`player ${idle && playing && !props.clip ? "idle" : ""} ${gl.active ? "filtered" : ""} ${props.clip ? "clip-mode" : ""}`}
+      className={`player ${idle && playing && !props.clip ? "idle" : ""} ${gl.active || sakugaActive ? "filtered" : ""} ${sakugaActive ? "sakuga-on" : ""} ${appSettings.d3Smart?.ambilight && sakugaActive ? "ambilight" : ""} ${props.clip ? "clip-mode" : ""}`}
       onContextMenu={ctx.handler(() => [
         { label: playing ? "Пауза" : "Воспроизвести", icon: playing ? "pause" : "play", hint: "Пробел", run: togglePlay },
         { label: "Метка на этом моменте", icon: "bookmark", hint: "B", disabled: !props.onCheckpoint, run: () => run("checkpoint") },
@@ -501,6 +558,8 @@ export function VideoPlayer(props: VideoPlayerProps): ReactNode {
         </video>
       )}
       <canvas ref={setGlCanvas} className="p-gl" aria-hidden />
+      <canvas ref={setSakugaCanvas} className="p-sakuga" aria-hidden />
+      <PausedParallax video={video} playing={playing} waiting={waiting} />
 
       {props.subtitleCues && props.subtitleStyle && props.subtitleSource ? <SubtitleOverlay video={video} cues={props.subtitleCues} style={props.subtitleStyle} /> : null}
       {props.clip && <ClipCropOverlay video={video} editor={props.clip} />}
@@ -534,6 +593,7 @@ export function VideoPlayer(props: VideoPlayerProps): ReactNode {
             </span>
           )}
           {gl.autoNight && <span className="p-chip">Ночной режим</span>}
+          {sakugaActive && <span className="p-chip">Сакуга · FSR</span>}
           {props.status && <span className="p-chip">{props.status}</span>}
           {ocrOn && (
             <span className="p-chip" title={ocr.translateError ?? ""}>

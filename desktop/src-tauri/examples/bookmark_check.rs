@@ -25,8 +25,8 @@ async fn main() {
             .bearer_auth(&token)
             .header("Site-Id", "5")
             .header("Accept", "application/json")
-            .header("Origin", "https://v4.animelib.org")
-            .header("Referer", "https://v4.animelib.org/")
+            .header("Origin", "https://v5.animelib.org")
+            .header("Referer", "https://v5.animelib.org/")
             .json(&body)
             .send()
             .await

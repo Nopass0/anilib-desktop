@@ -66,12 +66,16 @@ export function useGlFilter(video: HTMLVideoElement | null, canvas: HTMLCanvasEl
       handle = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
     };
     frame();
-    // Redraw on seek while paused.
-    const onSeeked = (): void => r.draw(video, shaderParams(eff.filter, luma));
-    video.addEventListener("seeked", onSeeked);
+    // Redraw on seek, pause and initial frame load while paused.
+    const onRedraw = (): void => r.draw(video, shaderParams(eff.filter, luma));
+    video.addEventListener("seeked", onRedraw);
+    video.addEventListener("pause", onRedraw);
+    video.addEventListener("loadeddata", onRedraw);
     return () => {
       alive = false;
-      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("seeked", onRedraw);
+      video.removeEventListener("pause", onRedraw);
+      video.removeEventListener("loadeddata", onRedraw);
       if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(handle);
       else cancelAnimationFrame(handle);
     };

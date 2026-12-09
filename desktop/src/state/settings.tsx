@@ -45,6 +45,31 @@ export const DEFAULT_SETTINGS: Settings = {
   clips: { dir: null, height: 1920, fps: 60, bitrate: 14, watermark: true, subtitles: true, transition: "fade", blurFill: true },
   effect: "auto",
   surfaceOpacity: 0.86,
+  parallax: {
+    enabled: true,
+    intensity: 0.6,
+    shift: 18,
+    useDepth: true,
+    episodeThumbs: true,
+    pausedVideo: true,
+    upscale: true,
+    preferGpu: true,
+    renderMode: "moge3d",
+    tension: 0.55,
+    autoEffects: true,
+    autoMotion: true,
+  },
+  sakuga: {
+    enabled: false,
+    interpolation: 0.65,
+    upscale: 0.70,
+  },
+  d3Smart: {
+    actionBoost: true,
+    flashGuard: true,
+    ambilight: true,
+  },
+  onboardingCompleted: false,
 };
 
 /**
@@ -80,12 +105,19 @@ const SettingsContext = createContext<SettingsContextValue | null>(null);
  * @param s Settings.
  * @param root Element to update (default `document.documentElement`).
  */
-export function applyThemeAttributes(s: Pick<Settings, "theme" | "reduceMotion"> & Partial<Pick<Settings, "animations" | "cardSize" | "surfaceOpacity">>, root: HTMLElement = document.documentElement): void {
+export function applyThemeAttributes(
+  s: Pick<Settings, "theme" | "reduceMotion"> & Partial<Pick<Settings, "animations" | "cardSize" | "surfaceOpacity" | "parallax">>,
+  root: HTMLElement = document.documentElement,
+): void {
   root.dataset["theme"] = s.theme;
   // Registry palette → CSS custom properties (overrides the static CSS themes).
   for (const [k, v] of Object.entries(themeVars(themeById(s.theme), s.surfaceOpacity ?? 0.86))) root.style.setProperty(k, v);
   root.dataset["motion"] = s.reduceMotion || s.animations === "none" ? "reduced" : s.animations === "reduced" ? "calm" : "full";
   root.dataset["cards"] = s.cardSize ?? "m";
+  if (s.parallax) {
+    root.style.setProperty("--parallax-intensity", String(s.parallax.intensity));
+    root.style.setProperty("--parallax-shift", `${s.parallax.shift}px`);
+  }
 }
 
 /**
@@ -157,4 +189,12 @@ export function useSettings(): SettingsContextValue {
   const v = useContext(SettingsContext);
   if (!v) throw new Error("useSettings must be used inside <SettingsProvider>");
   return v;
+}
+
+/**
+ * Reads current settings when inside {@link SettingsProvider}, or falls back to
+ * {@link DEFAULT_SETTINGS} in isolated component tests.
+ */
+export function useOptionalSettings(): Settings {
+  return useContext(SettingsContext)?.settings ?? DEFAULT_SETTINGS;
 }

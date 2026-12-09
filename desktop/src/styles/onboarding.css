@@ -1,0 +1,361 @@
+/* ─────────────── First-Run Onboarding Wizard ─────────────── */
+.onb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 44px 20px 20px;
+  background: radial-gradient(circle at 50% 25%, rgba(0, 0, 0, 0.56), rgba(0, 0, 0, 0.84));
+  backdrop-filter: blur(22px) saturate(1.3);
+  animation: onb-fade-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.onb-backdrop.is-closing {
+  opacity: 0;
+  transform: scale(1.02);
+  transition: opacity 280ms ease, transform 280ms ease;
+  pointer-events: none;
+}
+
+@keyframes onb-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.onb-card {
+  position: relative;
+  width: min(860px, 100%);
+  max-height: min(690px, calc(100vh - 64px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  background: var(--panel-strong, rgba(26, 26, 32, 0.92));
+  border: 1px solid var(--glass-line-hi, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 32px 96px rgba(0, 0, 0, 0.65), 0 0 80px -20px var(--accent-glow, rgba(154, 150, 255, 0.3));
+  overflow: hidden;
+  animation: onb-rise 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes onb-rise {
+  from {
+    opacity: 0;
+    transform: translateY(22px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.onb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 22px 12px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+}
+
+.onb-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+
+.onb-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 220ms ease, color 220ms ease, border-color 220ms ease, transform 180ms ease;
+}
+
+.onb-step-pill:hover {
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.onb-step-pill.is-done {
+  color: var(--text-2);
+}
+
+.onb-step-pill.is-active {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.onb-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.08);
+  transition: background 240ms ease, color 240ms ease;
+}
+
+.onb-step-pill.is-active .onb-step-num {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.onb-step-pill.is-done .onb-step-num {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--accent);
+}
+
+.onb-progress-track {
+  height: 3px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.onb-progress-fill {
+  height: 100%;
+  background: var(--grad);
+  border-radius: 0 3px 3px 0;
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.onb-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 26px;
+}
+
+.onb-stage.wiz-next {
+  animation: wiz-slide-next 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.onb-stage.wiz-prev {
+  animation: wiz-slide-prev 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes wiz-slide-next {
+  from {
+    opacity: 0;
+    transform: translateX(26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes wiz-slide-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* Welcome hero */
+.onb-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 6px 0;
+}
+
+.onb-logo-halo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 14px;
+}
+
+.onb-logo-halo::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent-glow, rgba(154, 150, 255, 0.35)), transparent 68%);
+  filter: blur(14px);
+  animation: onb-pulse 3.6s ease-in-out infinite;
+}
+
+@keyframes onb-pulse {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+.onb-features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.onb-feat {
+  text-align: left;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: transform 240ms ease, border-color 240ms ease;
+}
+
+.onb-feat:hover {
+  transform: translateY(-2px);
+  border-color: var(--line-hi);
+}
+
+.onb-feat-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Split layout for Theme / AI steps */
+.onb-split {
+  display: grid;
+  grid-template-columns: 270px 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .onb-features,
+  .onb-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Live interactive 3D card preview in Step 4 */
+.onb-3d-stage {
+  perspective: 820px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.onb-3d-card {
+  position: relative;
+  width: 240px;
+  height: 310px;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid var(--glass-line-hi);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 26%, var(--bg-0)), var(--bg-1));
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.45);
+  transform-style: preserve-3d;
+  transform: rotateY(calc(var(--px, 0) * 14deg)) rotateX(calc(var(--py, 0) * -12deg));
+  transition: transform 120ms ease-out;
+  user-select: none;
+}
+
+.onb-3d-card.is-auto {
+  animation: onb-auto-orbit 6.4s ease-in-out infinite;
+}
+
+@keyframes onb-auto-orbit {
+  0%, 100% {
+    transform: rotateY(-5deg) rotateX(2.5deg);
+  }
+  50% {
+    transform: rotateY(5deg) rotateX(-2.5deg);
+  }
+}
+
+.onb-3d-layer-bg,
+.onb-3d-layer-mid,
+.onb-3d-layer-fg,
+.onb-3d-layer-ui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: transform 120ms ease-out;
+}
+
+.onb-3d-layer-bg {
+  transform: translate3d(calc(var(--px, 0) * -8px), calc(var(--py, 0) * -6px), 0) scale(1.08);
+  background:
+    radial-gradient(circle at 28% 24%, color-mix(in srgb, var(--accent-2) 55%, transparent), transparent 55%),
+    radial-gradient(circle at 78% 72%, color-mix(in srgb, var(--accent-3) 45%, transparent), transparent 52%);
+}
+
+.onb-3d-layer-mid {
+  transform: translate3d(calc(var(--px, 0) * 6px), calc(var(--py, 0) * 5px), 18px);
+  display: grid;
+  place-items: center;
+}
+
+.onb-3d-layer-fg {
+  transform: translate3d(calc(var(--px, 0) * 16px), calc(var(--py, 0) * 12px), 38px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.onb-3d-layer-ui {
+  transform: translate3d(calc(var(--px, 0) * 22px), calc(var(--py, 0) * 16px), 54px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 16px;
+  background: linear-gradient(180deg, transparent 55%, rgba(0, 0, 0, 0.72) 100%);
+}
+
+.onb-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 8px;
+}
+
+.onb-model-box {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.14);
+}

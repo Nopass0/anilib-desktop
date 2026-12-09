@@ -29,12 +29,12 @@ pub struct LimiterConfig {
 }
 
 impl Default for LimiterConfig {
-    /// 4 parallel requests, 150 ms – 4 s spacing.
+    /// 8 parallel requests, 40 ms – 4 s spacing (backs off automatically on 429).
     fn default() -> Self {
         Self {
-            min_interval: Duration::from_millis(150),
+            min_interval: Duration::from_millis(40),
             max_interval: Duration::from_secs(4),
-            max_concurrency: 4,
+            max_concurrency: 8,
         }
     }
 }

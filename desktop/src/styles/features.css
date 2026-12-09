@@ -321,3 +321,16 @@ html[data-motion="reduced"] .stat-bar i,
 html[data-motion="reduced"] .stat-kpi {
   animation: none;
 }
+
+.avatar-initial {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
+  color: #fff;
+  background: var(--grad);
+  flex-shrink: 0;
+  user-select: none;
+}

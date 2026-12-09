@@ -1,8 +1,12 @@
 /**
  * Image with proxying, shimmer placeholder, smooth blur-to-sharp fade-in and a graceful fallback.
+ *
+ * Kept intentionally free of `crossOrigin` attributes so `<img>` shares Chromium's HTTP cache
+ * seamlessly with CSS `background-image` banners (`.hero-bg`, `.hc-bg`, `.ne-bg`) without CORS
+ * cache-mode stalls.
  * @module components/Img
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { directSrc, imgSrc } from "../lib/img";
 
 /** Props. */
@@ -15,32 +19,48 @@ export interface ImgProps {
   style?: CSSProperties;
   /** Load eagerly (above the fold). */
   eager?: boolean;
+  /** Browser network fetch priority hint. */
+  priority?: "high" | "low" | "auto";
+  /** Optional callback fired with the decoded `<img>` element and resolved URL once loaded. */
+  onReady?: (el: HTMLImageElement, resolvedUrl: string) => void;
 }
 
 /**
  * Image component.
- * @param props Component props.
  */
-export function Img({ src, alt = "", className = "", style, eager = false }: ImgProps): ReactNode {
+export function Img({ src, alt = "", className = "", style, eager = false, priority, onReady }: ImgProps): ReactNode {
   const [state, setState] = useState<"loading" | "ready" | "error">(src ? "loading" : "error");
   // Proxy first; on failure retry once straight from the CDN before giving up.
   const [direct, setDirect] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const proxied = imgSrc(src);
+  const url = direct ? directSrc(src) : proxied;
   useEffect(() => {
     setDirect(false);
     setState(src ? "loading" : "error");
   }, [src]);
-  const proxied = imgSrc(src);
-  const url = direct ? directSrc(src) : proxied;
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0 && state === "loading") {
+      setState("ready");
+      onReady?.(el, url);
+    }
+  }, [url, state, onReady]);
   return (
     <span className={`img img-${state} ${className}`} style={style}>
       {url && state !== "error" ? (
         <img
+          ref={imgRef}
           src={url}
           alt={alt}
           loading={eager ? "eager" : "lazy"}
+          fetchPriority={priority ?? (eager ? "high" : "low")}
           decoding="async"
           draggable={false}
-          onLoad={() => setState("ready")}
+          onLoad={(e) => {
+            setState("ready");
+            onReady?.(e.currentTarget, url);
+          }}
           onError={() => {
             if (!direct && proxied !== directSrc(src)) setDirect(true);
             else setState("error");

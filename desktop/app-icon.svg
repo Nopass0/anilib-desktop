@@ -1,16 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="64" height="64" viewBox="0 0 64 64"
+     role="img" aria-label="Play">
+  <title>Play</title>
+
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2b2b2f"/>
-      <stop offset="1" stop-color="#17171a"/>
+    <!-- переливающийся эмбиент-градиент -->
+    <linearGradient id="am" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5eead4">
+        <animate attributeName="stop-color"
+                 values="#5eead4;#60a5fa;#a78bfa;#f472b6;#fbbf24;#5eead4"
+                 dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="20%" stop-color="#60a5fa">
+        <animate attributeName="stop-color"
+                 values="#60a5fa;#a78bfa;#f472b6;#fbbf24;#5eead4;#5eead4"
+                 dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="40%" stop-color="#a78bfa">
+        <animate attributeName="stop-color"
+                 values="#a78bfa;#f472b6;#fbbf24;#5eead4;#5eead4;#60a5fa"
+                 dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="60%" stop-color="#f472b6">
+        <animate attributeName="stop-color"
+                 values="#f472b6;#fbbf24;#5eead4;#5eead4;#60a5fa;#a78bfa"
+                 dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="80%" stop-color="#fbbf24">
+        <animate attributeName="stop-color"
+                 values="#fbbf24;#5eead4;#5eead4;#60a5fa;#a78bfa;#f472b6"
+                 dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="100%" stop-color="#5eead4">
+        <animate attributeName="stop-color"
+                 values="#5eead4;#5eead4;#60a5fa;#a78bfa;#f472b6;#fbbf24"
+                 dur="8s" repeatCount="indefinite"/>
+      </stop>
     </linearGradient>
-    <linearGradient id="pl" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f4f1ec"/>
-      <stop offset="1" stop-color="#cbc5bb"/>
-    </linearGradient>
+
+    <!-- мягкое свечение -->
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+      <animate attributeName="opacity" values="1;0.65;1"
+               dur="1.8s" repeatCount="indefinite"/>
+    </filter>
   </defs>
-  <path d="M512 48c304 0 464 120 464 464S816 976 512 976 48 856 48 512 208 48 512 48Z" fill="url(#bg)"/>
-  <path d="M512 58c296 0 454 118 454 454" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="16" stroke-linecap="round"/>
-  <path d="M400 323c0-45 48-72 87-50l240 143c38 22 38 77 0 99L487 658c-39 22-87-5-87-50Z" fill="url(#pl)"/>
-  <rect x="352" y="752" width="320" height="52" rx="26" fill="#9b97e8" opacity="0.9"/>
+
+  <g transform="translate(35 32) scale(1.18) translate(-35 -32)">
+    <path d="M25 20.2c0-2.8 3-4.5 5.4-3.1l15 8.9c2.4 1.4 2.4 4.8 0 6.2l-15 8.9c-2.4 1.4-5.4-.3-5.4-3.1Z"
+          fill="url(#am)" filter="url(#glow)"/>
+    <path d="M25 20.2c0-2.8 3-4.5 5.4-3.1l15 8.9c2.4 1.4 2.4 4.8 0 6.2l-15 8.9c-2.4 1.4-5.4-.3-5.4-3.1Z"
+          fill="none" stroke="#ffffff" stroke-opacity="0.35"
+          stroke-width="0.8" stroke-linejoin="round"/>
+  </g>
 </svg>

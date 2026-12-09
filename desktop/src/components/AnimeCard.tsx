@@ -2,12 +2,14 @@
  * Poster card with hover lift/glow, rating, type and status badges and optional progress bar.
  * @module components/AnimeCard
  */
+import { useQueryClient } from "@tanstack/react-query";
 import { Play, Star } from "lucide-react";
-import type { CSSProperties, MouseEvent, ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { scoreOf, titleName } from "../lib/format";
+import { ipc } from "../lib/ipc";
 import type { AnimeSummary } from "../lib/types";
-import { Img } from "./Img";
+import { ParallaxCover } from "./ParallaxCover";
 import { useContextMenu } from "../state/contextMenu";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -57,17 +59,36 @@ export interface AnimeCardProps {
  */
 export function AnimeCard({ anime, meta, badges, progress, index = 0, onClick }: AnimeCardProps): ReactNode {
   const nav = useNavigate();
+  const qc = useQueryClient();
+  const prefetchTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(prefetchTimer.current), []);
+  const cancelPrefetch = (): void => {
+    window.clearTimeout(prefetchTimer.current);
+  };
+  const schedulePrefetch = (): void => {
+    window.clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = window.setTimeout(() => {
+      void qc.prefetchQuery({ queryKey: ["title", anime.slug_url], queryFn: () => ipc.title(anime.slug_url), staleTime: 5 * 60_000 });
+      void qc.prefetchQuery({ queryKey: ["episodes", anime.id], queryFn: () => ipc.episodes(anime.id), staleTime: 5 * 60_000 });
+    }, 120);
+  };
   const score = scoreOf(anime);
   const year = anime.releaseDateString?.match(/\d{4}/)?.[0];
   const style: CSSProperties = { animationDelay: `${Math.min(index, 24) * 22}ms` };
-  const open = onClick ?? ((): void => void nav(`/title/${anime.slug_url}`));
+  const open = (): void => {
+    cancelPrefetch();
+    if (onClick) onClick();
+    else void nav(`/title/${anime.slug_url}`);
+  };
   const ctx = useContextMenu();
-  const siteUrl = `https://v4.animelib.org/ru/anime/${anime.slug_url}`;
+  const siteUrl = `https://v5.animelib.org/ru/anime/${anime.slug_url}`;
   return (
     <article
       className="card"
       style={style}
       onClick={open}
+      onMouseEnter={schedulePrefetch}
+      onMouseLeave={cancelPrefetch}
       onContextMenu={ctx.handler(() => [
         { label: "Открыть", icon: "open", run: open },
         { label: "Страница тайтла", icon: "open", run: () => void nav(`/title/${anime.slug_url}`) },
@@ -77,7 +98,7 @@ export function AnimeCard({ anime, meta, badges, progress, index = 0, onClick }:
         { label: "Открыть на сайте", icon: "external", run: () => void openUrl(siteUrl) },
       ], titleName(anime))} onKeyDown={(e) => e.key === "Enter" && open()} tabIndex={0} aria-label={titleName(anime)}>
       <div className="card-cover" onMouseMove={tilt} onMouseLeave={untilt}>
-        <Img src={anime.cover?.default || anime.cover?.md} className="fill" />
+        <ParallaxCover src={anime.cover?.md || anime.cover?.thumbnail || anime.cover?.default} className="fill" interactive="parent" />
         <span className="card-sheen" aria-hidden />
         <div className="card-badges">
           {score > 0 ? (

@@ -11,7 +11,7 @@ import { scoreOf, timeAgo, titleName } from "../lib/format";
 import { imgSrc } from "../lib/img";
 import { ipc } from "../lib/ipc";
 import type { AnimeSummary, Episode } from "../lib/types";
-import { Img } from "./Img";
+import { ParallaxCover } from "./ParallaxCover";
 import { Skeleton } from "./ui";
 
 /**
@@ -48,12 +48,14 @@ export function HeroCarousel({ items, latestOf }: { items: readonly AnimeSummary
   const score = scoreOf(cur);
   return (
     <section className="hero-carousel" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
-      {items.map((t, k) => (
-        <div key={t.id} className={`hc-bg ${k === i ? "on" : ""}`} style={{ backgroundImage: `url("${imgSrc(k === i && d?.background?.url ? d.background.url : t.cover?.default)}")` }} />
-      ))}
+      {items.map((t, k) =>
+        k === i ? (
+          <div key={t.id} className="hc-bg on" style={{ backgroundImage: `url("${imgSrc(d?.background?.url ? d.background.url : t.cover?.default)}")` }} />
+        ) : null,
+      )}
       <div className="hc-shade" />
       <div className="hc-body" key={cur.id}>
-        <Img src={cur.cover?.default} className="hc-cover" eager />
+        <ParallaxCover src={cur.cover?.default} alt={titleName(cur)} className="hc-cover" eager />
         <div className="hc-info">
           <div className="row wrap" style={{ gap: 6 }}>
             <span className="badge accent">Новинка</span>
@@ -144,8 +146,8 @@ export function NewEpisodeCard({ item, ep, teams, index }: { item: AnimeSummary;
   const nav = useNavigate();
   return (
     <button className="ne-card" style={{ animationDelay: `${Math.min(index, 12) * 40}ms` }} onClick={() => nav(`/watch/${item.slug_url}/${ep.id}`)}>
-      <span className="ne-bg" style={{ backgroundImage: `url("${imgSrc(item.cover?.default)}")` }} />
-      <Img src={item.cover?.default} className="ne-cover" />
+      <span className="ne-bg" style={{ backgroundImage: `url("${imgSrc(item.cover?.thumbnail || item.cover?.md || item.cover?.default)}")` }} />
+      <ParallaxCover src={item.cover?.md || item.cover?.thumbnail || item.cover?.default} className="ne-cover" interactive="parent" />
       <span className="ne-info">
         <span className="ne-ep">
           <Play size={11} fill="currentColor" /> Серия {ep.number}

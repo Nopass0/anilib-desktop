@@ -180,7 +180,7 @@ export default function StatsPage(): ReactNode {
                 return (
                   <button key={t.animeId} className="stat-top-row" onClick={() => void nav(`/title/${t.slugUrl}`)}>
                     <span className="stat-rank">{i + 1}</span>
-                    <Img src={t.cover} className="stat-top-cover" />
+                    <Img src={t.cover} className="stat-top-cover" priority="low" />
                     <span className="stat-top-main">
                       <span className="stat-top-title">{t.title}</span>
                       <span className="stat-top-bar">
