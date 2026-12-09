@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 794490be5f342de69bfe7bdc20a842cbde5c10e6
+          ref: d21ce796e576c1d239578d7c7c609c426056d2dd
           persist-credentials: false
       - name: Assert exact experimental source
-        run: test "$(git rev-parse HEAD^{tree})" = 9bb79e7c91788f6ebea85651d034176513d6badc
+        run: test "$(git rev-parse HEAD^{tree})" = af09d499a79d129fc10e5d3d1e79dd30a36160cc
       - name: Install a virtual X11 display and software Vulkan
         run: |
           sudo apt-get update
