@@ -1,0 +1,77 @@
+name: Capture native AniLib
+on:
+  workflow_dispatch:
+  push:
+    branches: [capture/anilib-tauri]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install Tauri and virtual display dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev
+          libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          xvfb xauth xdotool x11-utils imagemagick dbus-x11 mesa-utils
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build locked native executable
+        run: npm run tauri -- build --debug --no-bundle -- --locked
+      - name: Capture the first-launch native window (clean, unsigned-in profile)
+        shell: bash
+        run: |
+          mkdir -p capture
+          git rev-parse HEAD > capture/source-commit.txt
+          xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -euo pipefail <<'SCRIPT'
+          root="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$root/config"
+          export XDG_DATA_HOME="$root/data"
+          export XDG_CACHE_HOME="$root/cache"
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          export LIBGL_ALWAYS_SOFTWARE=1
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+          src-tauri/target/debug/anilib-desktop > capture/native-launch.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$root"' EXIT
+          deadline=$((SECONDS+60))
+          while (( SECONDS < deadline )); do
+            kill -0 "$pid"
+            win="$(xdotool search --onlyvisible --name '^AniLib$' | head -n 1 || true)"
+            if [[ -n "$win" ]]; then
+              xwininfo -id "$win" > capture/window.txt
+              import -display "$DISPLAY" -window "$win" -strip capture/onboarding.png
+              # Reject a blank/near-solid startup frame; a human checks the panel before publishing.
+              if [[ "$(identify -format '%w %h' capture/onboarding.png)" == '1360 860' ]] &&
+                 [[ "$(identify -format '%k' capture/onboarding.png)" -gt 300 ]]; then
+                break
+              fi
+              rm capture/onboarding.png
+            fi
+            sleep 1
+          done
+          test -s capture/onboarding.png
+          # Leave time for in-app translations and introduction animation to settle.
+          sleep 4
+          kill -0 "$pid"
+          import -display "$DISPLAY" -window "$win" -strip capture/onboarding.png
+          [[ "$(identify -format '%w %h' capture/onboarding.png)" == '1360 860' ]]
+          [[ "$(identify -format '%k' capture/onboarding.png)" -gt 300 ]]
+          SCRIPT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-native-${{ github.sha }}
+          path: capture/
+          if-no-files-found: warn
