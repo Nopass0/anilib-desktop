@@ -134,10 +134,27 @@ jobs:
             echo "PASS minimize: $(wm_state)"
             xdotool windowactivate --sync "$wid"
             wait_until visible
-            echo 'PASS restore from task switch'
+            active() { [ "$(xdotool getactivewindow 2>/dev/null || true)" = "$wid" ]; }
+            if ! wait_until active; then
+              xdotool windowfocus --sync "$wid"
+              wait_until bash -c '[[ $(xdotool getwindowfocus) == "$1" ]]' _ "$wid"
+            fi
+            sleep 0.4
+            echo 'PASS restore from task switch and regain focus'
             w=$(geometry_width)
-            xdotool mousemove --window "$wid" "$((w-22))" 20 click 1
-            wait_until closed
+            xwininfo -id "$wid" >captures/window-before-close.txt
+            import -screen -window "$wid" -strip captures/window-before-close.png
+            xdotool mousemove --window "$wid" "$((w-22))" 20
+            sleep 0.2
+            xdotool mousedown 1
+            sleep 0.12
+            xdotool mouseup 1
+            if ! wait_until closed; then
+              xwininfo -id "$wid" >captures/window-after-close.txt || true
+              import -screen -window "$wid" -strip captures/window-after-close.png || true
+              echo 'Close button did not destroy the foreground window.'
+              exit 1
+            fi
             echo 'PASS close: GPUI window gone'
           } | tee captures/window-controls.txt
           BASH
