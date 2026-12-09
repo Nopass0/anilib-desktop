@@ -7,7 +7,7 @@ use gpui::{
 use rand::seq::SliceRandom;
 
 use super::{
-    Appearance, Content, LOGO_PATH, Palette, SettingsTab, WindowState,
+    Content, LOGO_PATH, Palette, SettingsTab, WindowState,
     routing::{Route, Section},
 };
 
@@ -143,12 +143,11 @@ impl WindowState {
                 .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Keys, w, cx))))
             .child(div().id("title-theme").tab_stop(true).size(px(30.0)).flex_none()
                 .flex().items_center().justify_center().rounded_md().cursor_pointer()
-                .hover(|el| el.bg(rgb(p.control))).tooltip(tooltip("Переключить тему", p))
-                .child(div().size(px(14.0)).rounded_full().bg(rgb(p.accent)))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.appearance = match s.appearance { Appearance::Graphite => Appearance::Midnight, Appearance::Midnight => Appearance::Graphite };
-                    cx.notify();
-                })))
+                .hover(|el| el.bg(rgb(p.control))).tooltip(tooltip("Выбрать тему", p))
+                .child(div().size(px(14.0)).rounded_full().bg(linear_gradient(120.0,
+                    linear_color_stop(rgb(p.accent), 0.0),
+                    linear_color_stop(rgb(p.accent_end), 1.0))))
+                .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Appearance, w, cx))))
             .child(text_button("title-account", "Аккаунт", p).h(px(27.0)).gap_1().px_2().flex_none()
                 .child(icon("account", p.muted, 14.0))
                 .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))
@@ -169,8 +168,8 @@ impl WindowState {
             .child(left).child(search).child(right)
             .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).flex().justify_center()
                 .child(div().w_2_3().h_full().bg(linear_gradient(90.0,
-                    linear_color_stop(gpui::rgba(0x9a96ff00), 0.0),
-                    linear_color_stop(gpui::rgba(0x9a96ff18), 1.0)))))
+                    linear_color_stop(gpui::rgba(p.accent << 8), 0.0),
+                    linear_color_stop(gpui::rgba((p.accent_end << 8) | 0x18), 1.0)))))
     }
 
     fn nav_item(&self, section: Section, glyph: &'static str, cx: &Context<Self>) -> Stateful<Div> {

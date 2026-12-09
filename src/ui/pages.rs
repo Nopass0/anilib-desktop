@@ -1,10 +1,11 @@
 //! Native page views. Unsupported product sections are explicitly labeled.
 
 use anilib_native::catalog;
-use gpui::{AnyElement, Context, Div, Stateful, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use super::{
-    Appearance, Content, Palette, SettingsTab, WindowState,
+    Content, Palette, SettingsTab, WindowState,
+    themes::{self, Theme},
     chrome::{icon, text_button},
     routing::{Route, Section},
 };
@@ -27,12 +28,12 @@ fn message(title: &'static str, description: &'static str, p: Palette) -> Div {
 }
 
 impl WindowState {
-    pub(super) fn page(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn page(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let id = ("section-scroll", self.generation as usize);
         div().id(id).h_full().min_h_0().min_w_0().flex_1().overflow_y_scroll()
             .pt(px(18.0)).pr(px(24.0)).pb(px(48.0)).pl(px(8.0))
             .child(div().mx_auto().w_full().max_w(px(1640.0)).child(match self.history.current() {
-                Route::Static(Section::Settings) => self.settings(cx),
+                Route::Static(Section::Settings) => self.settings(window, cx),
                 Route::Static(Section::Account) => self.render_account(cx),
                 Route::Static(section) => self.unavailable(*section),
                 Route::Details(_) => self.details(cx),
@@ -65,27 +66,41 @@ impl WindowState {
             .child(message("В разработке", description, p)).into_any_element()
     }
 
-    fn theme_card(
-        &self, id: &'static str, title: &'static str, note: &'static str,
-        appearance: Appearance, cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn theme_card(&self, theme: &'static Theme, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette();
-        let swatch = appearance.palette();
-        let active = appearance == self.appearance;
-        div().id(id).tab_stop(true).w(px(168.0)).h(px(92.0)).flex_none()
+        let swatch = theme.palette();
+        let active = theme.id == self.theme.id;
+        div().id(theme.id).tab_stop(true).w(px(168.0)).h(px(92.0)).flex_none()
             .rounded(px(12.0)).border_1().border_color(rgb(if active { p.accent } else { p.border }))
-            .bg(linear_gradient(132.0, linear_color_stop(rgb(swatch.background), 0.0),
-                linear_color_stop(rgb(swatch.control), 1.0)))
+            .bg(linear_gradient(132.0, linear_color_stop(rgb(swatch.hero_start), 0.0),
+                linear_color_stop(rgb(swatch.hero_end), 1.0)))
             .flex().flex_col().justify_end().gap_1().p_3().cursor_pointer()
             .hover(|el| el.border_color(rgb(p.muted))).focus(|el| el.border_color(rgb(p.accent)))
-            .child(div().flex().items_center().justify_between().text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD).child(title)
-                .child(div().size(px(8.0)).rounded_full().bg(rgb(swatch.accent))))
-            .child(div().text_xs().text_color(rgb(p.muted)).child(note))
-            .on_click(cx.listener(move |s, _, _, cx| { s.appearance = appearance; cx.notify(); }))
+            .child(div().flex().items_center().justify_between().gap_2().text_sm()
+                .text_color(rgb(swatch.text)).font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(div().min_w_0().truncate().child(theme.name))
+                .child(div().size(px(8.0)).flex_none().rounded_full().bg(rgb(swatch.accent))))
+            .child(div().truncate().text_xs().text_color(rgb(swatch.muted)).child(theme.description))
+            .on_click(cx.listener(move |s, _, _, cx| s.select_theme(theme, cx)))
     }
 
-    fn settings(&self, cx: &Context<Self>) -> AnyElement {
+    fn theme_search(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.palette();
+        let focused = self.theme_search_focus.is_focused(window);
+        let empty = self.theme_search.is_empty();
+        div().id("filter-themes").tab_stop(true).track_focus(&self.theme_search_focus)
+            .w_full().max_w(px(300.0)).h(px(32.0)).rounded(px(8.0))
+            .flex().items_center().gap_2().px_2().overflow_hidden()
+            .bg(rgb(p.control)).border_1().border_color(rgb(if focused { p.accent } else { p.border }))
+            .cursor(gpui::CursorStyle::IBeam)
+            .child(icon("search", p.dim, 15.0))
+            .child(div().truncate().text_sm().text_color(rgb(if empty { p.muted } else { p.text }))
+                .child(if empty { "Поиск темы (Киото, Неон, Норд…)".to_owned() } else { self.theme_search.clone() }))
+            .on_click(cx.listener(|s, _, w, cx| { s.theme_search_focus.focus(w); cx.notify(); }))
+            .on_key_down(cx.listener(Self::edit_theme_search))
+    }
+
+    fn settings(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let p = self.palette();
         let settings_nav = div().flex().flex_wrap().gap_1().p(px(6.0)).rounded(px(12.0))
             .bg(rgb(p.panel)).border_1().border_color(rgb(p.border))
@@ -97,15 +112,29 @@ impl WindowState {
                 .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Keys, w, cx))))
             .child(text_button("settings-account", "Аккаунт", p).h(px(28.0))
                 .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))));
+        let filter = self.theme_search.trim().to_lowercase();
+        let matches: Vec<_> = themes::all().iter().filter(|theme| theme.matches(&filter)).collect();
+        let appearance = || panel(p)
+            .child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(icon("theme", p.accent, 17.0))
+                .child(format!("Оформление ({} тем)", themes::all().len())))
+            .child(div().flex().items_center().gap_2().flex_wrap()
+                .child(self.theme_search(window, cx))
+                .when(!filter.is_empty(), |d| d.child(text_button("clear-theme-filter", "Сбросить", p)
+                    .on_click(cx.listener(|s, _, _, cx| { s.theme_search.clear(); cx.notify(); })))))
+            .child(div().flex().flex_wrap().gap(px(14.0))
+                .when(matches.is_empty(), |d| d.child(div().text_sm().text_color(rgb(p.muted)).child("Темы не найдены.")))
+                .children(matches.into_iter().map(|theme| self.theme_card(theme, cx))))
+            .child(div().text_size(px(12.5)).text_color(rgb(p.muted))
+                .child(if !self.preferences.available() {
+                    "Папка настроек недоступна: выбор действует до закрытия приложения."
+                } else if self.theme_write_failed {
+                    "Не удалось сохранить выбор. Тема применена до закрытия приложения; нажмите карточку ещё раз, чтобы повторить."
+                } else {
+                    "Выбор применяется сразу и сохраняется в GPUI. Анимированные эффекты пока не перенесены."
+                }));
         let body = match self.settings_tab {
-            SettingsTab::Appearance => panel(p)
-                .child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(icon("theme", p.accent, 17.0)).child("Оформление"))
-                .child(div().flex().flex_wrap().gap(px(14.0))
-                    .child(self.theme_card("theme-graphite", "Графит", "Стандартная тёмная", Appearance::Graphite, cx))
-                    .child(self.theme_card("theme-midnight", "Полночь", "Холодная тёмная", Appearance::Midnight, cx)))
-                .child(div().text_size(px(12.5)).text_color(rgb(p.muted))
-                    .child("В версии GPUI пока две темы. Выбор действует до закрытия приложения.")),
+            SettingsTab::Appearance => appearance(),
             SettingsTab::Keys => panel(p)
                 .child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(icon("keyboard", p.accent, 17.0)).child("Горячие клавиши"))
@@ -127,8 +156,8 @@ impl WindowState {
         let mut frame = div().w_full().min_h(px(350.0)).rounded(px(20.0))
             .border_1().border_color(rgb(p.border)).p(px(24.0)).flex().flex_col().justify_end()
             .bg(linear_gradient(108.0,
-                linear_color_stop(rgb(if self.appearance == Appearance::Graphite { 0x2f2636 } else { 0x252340 }), 0.0),
-                linear_color_stop(rgb(if self.appearance == Appearance::Graphite { 0x20262c } else { 0x1c2c41 }), 1.0)));
+                linear_color_stop(rgb(p.hero_start), 0.0),
+                linear_color_stop(rgb(p.hero_end), 1.0)));
         if let Content::Feed(page) = &self.content {
             if let Some(title) = page.items.first() {
                 let title = Box::new(title.clone());

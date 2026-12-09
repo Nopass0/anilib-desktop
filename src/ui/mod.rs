@@ -4,6 +4,9 @@ mod chrome;
 mod icons;
 mod pages;
 mod routing;
+mod prefs;
+mod theme_presets;
+mod themes;
 
 use std::{
     borrow::Cow,
@@ -21,6 +24,8 @@ use gpui::{
     rgb, size,
 };
 use routing::{History, Route, Section};
+use prefs::Preferences;
+use themes::{Palette, Theme};
 
 pub const LOGO_PATH: &str = "anilib.png";
 const LOGO: &[u8] = include_bytes!("../../assets/anilib.png");
@@ -43,44 +48,6 @@ impl AssetSource for Assets {
         } else {
             vec![]
         })
-    }
-}
-
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-enum Appearance {
-    #[default]
-    Graphite,
-    Midnight,
-}
-
-#[derive(Clone, Copy)]
-struct Palette {
-    background: u32,
-    chrome: u32,
-    panel: u32,
-    control: u32,
-    hover: u32,
-    border: u32,
-    text: u32,
-    muted: u32,
-    dim: u32,
-    accent: u32,
-}
-
-impl Appearance {
-    fn palette(self) -> Palette {
-        match self {
-            Self::Graphite => Palette {
-                background: 0x1f1f1f, chrome: 0x202022, panel: 0x262628,
-                control: 0x333335, hover: 0x3b3b3d, border: 0x373739,
-                text: 0xf4f4f5, muted: 0xa9a9ae, dim: 0x6c6c72, accent: 0x9a96ff,
-            },
-            Self::Midnight => Palette {
-                background: 0x10111a, chrome: 0x171822, panel: 0x1e2030,
-                control: 0x292b40, hover: 0x333752, border: 0x32364c,
-                text: 0xe9ebf8, muted: 0xa6aac0, dim: 0x727794, accent: 0xada1ff,
-            },
-        }
     }
 }
 
@@ -107,7 +74,11 @@ pub(crate) struct WindowState {
     account: Option<AnyView>,
     history: History,
     search: String,
-    appearance: Appearance,
+    theme: &'static Theme,
+    theme_search: String,
+    theme_search_focus: FocusHandle,
+    preferences: Preferences,
+    theme_write_failed: bool,
     settings_tab: SettingsTab,
     generation: u64,
     latest: Arc<AtomicU64>,
@@ -125,6 +96,8 @@ pub(crate) fn open(
     account_factory: Option<AccountFactory>,
 ) {
     let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+    let preferences = Preferences::for_current_user();
+    let theme = preferences.load();
     let account = account_factory.map(|factory| factory(cx, &api, &runtime));
     if let Err(error) = cx.open_window(
         WindowOptions {
@@ -148,7 +121,11 @@ pub(crate) fn open(
                     search_focus: cx.focus_handle().tab_stop(true),
                     history: History::default(),
                     search: String::new(),
-                    appearance: Appearance::default(),
+                    theme,
+                    theme_search: String::new(),
+                    theme_search_focus: cx.focus_handle().tab_stop(true),
+                    preferences,
+                    theme_write_failed: false,
                     settings_tab: SettingsTab::default(),
                     generation: 0,
                     latest: Arc::new(AtomicU64::new(0)),
@@ -169,7 +146,56 @@ pub(crate) fn open(
 
 impl WindowState {
     fn palette(&self) -> Palette {
-        self.appearance.palette()
+        self.theme.palette()
+    }
+
+    fn select_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
+        if self.theme.id == theme.id && !self.theme_write_failed { return; }
+        self.theme = theme;
+        self.theme_write_failed = false;
+        cx.notify();
+
+        if !self.preferences.available() { return; }
+        let preferences = self.preferences.clone();
+        let ticket = preferences.new_write();
+        let worker = self.runtime.spawn_blocking(move || preferences.save_if_current(ticket, theme));
+        cx.spawn(async move |weak, cx| {
+            let failed = !matches!(worker.await, Ok(Ok(())));
+            let _ = weak.update(cx, |state, cx| {
+                if state.preferences.is_current(ticket) {
+                    state.theme_write_failed = failed;
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    fn edit_theme_search(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.theme_search_focus.is_focused(window) { return; }
+        let key = &event.keystroke;
+        if (key.modifiers.control || key.modifiers.platform) && key.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.append_theme_search(&text);
+            }
+        } else if key.modifiers.alt || key.modifiers.control || key.modifiers.platform {
+            return;
+        } else {
+            match key.key.as_str() {
+                "backspace" => { self.theme_search.pop(); }
+                "escape" => { self.theme_search.clear(); self.page_focus.focus(window); }
+                _ => {
+                    let Some(text) = key.key_char.as_deref() else { return; };
+                    self.append_theme_search(text);
+                }
+            }
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn append_theme_search(&mut self, text: &str) {
+        let remaining = 80usize.saturating_sub(self.theme_search.chars().count());
+        self.theme_search.extend(text.chars().filter(|c| !c.is_control()).take(remaining));
     }
 
     fn open_settings(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -332,6 +358,6 @@ impl Render for WindowState {
             .child(self.titlebar(window, cx))
             .child(div().flex().flex_1().min_h_0()
                 .child(self.rail(cx))
-                .child(self.page(cx)))
+                .child(self.page(window, cx)))
     }
 }
