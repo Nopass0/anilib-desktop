@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3b51f29d738acb024a16b3da90c6d4878bbacff4
+          ref: 84ca715d195e5e04d072593f331a8f018ac547ba
           persist-credentials: false
       - name: Assert exact experimental source
-        run: test "$(git rev-parse HEAD^{tree})" = 3e37a0aa7f1e3e6e153c33e58eeeda48618f6577
+        run: test "$(git rev-parse HEAD^{tree})" = ff84cf1fc6cc4f2e7c80cd9193a1c068dc260894
       - name: Install a virtual X11 display and software Vulkan
         run: |
           sudo apt-get update
@@ -68,6 +68,17 @@ jobs:
           done
           identify captures/anilib-gpui.png
           [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]
+          read -r width height < <(identify -format '%w %h\n' captures/anilib-gpui.png)
+          xdotool mousemove --window "$wid" 45 "$((height-36))" click 1
+          xdotool mousemove --window "$wid" "$((width/2))" 100
+          sleep 2
+          import -screen -window "$wid" -strip captures/anilib-gpui-settings.png
+          xdotool mousemove --window "$wid" "$((width-135))" 23 click 1
+          xdotool mousemove --window "$wid" "$((width/2))" 100
+          sleep 2
+          import -screen -window "$wid" -strip captures/anilib-gpui-account.png
+          identify captures/anilib-gpui-{settings,account}.png
+          test "$(sha256sum captures/anilib-gpui-settings.png | cut -d' ' -f1)" != "$(sha256sum captures/anilib-gpui-account.png | cut -d' ' -f1)"
           BASH
       - uses: actions/upload-artifact@v4
         if: always()
