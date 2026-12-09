@@ -16,6 +16,12 @@ public static class AniLibCaptionSmoke {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
@@ -79,11 +85,44 @@ function Move-Pointer([int]$X, [int]$Y) {
     }
 }
 
+function Get-PointerDiagnostics($Point) {
+    $outer = Get-WindowRect
+    $origin = [AniLibCaptionSmoke+POINT]::new()
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    $actual = [AniLibCaptionSmoke+POINT]::new()
+    [void][AniLibCaptionSmoke]::ClientToScreen($hwnd, [ref]$origin)
+    [void][AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client)
+    [void][AniLibCaptionSmoke]::GetCursorPos([ref]$actual)
+    $hitWindow = [AniLibCaptionSmoke]::WindowFromPoint($Point)
+    $root = [AniLibCaptionSmoke]::GetAncestor($hitWindow, 2) # GA_ROOT
+    [uint32]$hitProcess = 0
+    if ($hitWindow -ne [IntPtr]::Zero) {
+        [void][AniLibCaptionSmoke]::GetWindowThreadProcessId($hitWindow, [ref]$hitProcess)
+    }
+    $fg = [AniLibCaptionSmoke]::GetForegroundWindow()
+    $dpi = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd)
+    $screen = 76..79 | ForEach-Object { [AniLibCaptionSmoke]::GetSystemMetrics($_) }
+    return "app=$hwnd pid=$($process.Id) foreground=$fg hit=$hitWindow root=$root hitPid=$hitProcess outer=$($outer.Left),$($outer.Top),$($outer.Right),$($outer.Bottom) client=$($origin.X),$($origin.Y) $($client.Right)x$($client.Bottom) dpi=$dpi desktop=$($screen -join ',') pointer=$($actual.X),$($actual.Y)"
+}
+
+function Raise-SmokeWindow {
+    # Only this disposable window is raised. Other runner windows may overlap it.
+    # The smoke still requires real input and geometry/state transitions.
+    if (-not [AniLibCaptionSmoke]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, 0x43)) {
+        throw 'Could not raise the AniLib test window'
+    }
+    [void][AniLibCaptionSmoke]::SetForegroundWindow($hwnd)
+}
+
 function Move-ToTarget($Point, [string]$Label) {
     Move-Pointer $Point.X $Point.Y
     Start-Sleep -Milliseconds 180
-    if ([AniLibCaptionSmoke]::WindowFromPoint($Point) -ne $hwnd) {
-        throw "$Label is not over the actual AniLib window at ($($Point.X),$($Point.Y))"
+    $actual = [AniLibCaptionSmoke+POINT]::new()
+    $hitWindow = [AniLibCaptionSmoke]::WindowFromPoint($Point)
+    if (-not [AniLibCaptionSmoke]::GetCursorPos([ref]$actual) -or
+        $actual.X -ne $Point.X -or $actual.Y -ne $Point.Y -or
+        ($hitWindow -ne $hwnd -and [AniLibCaptionSmoke]::GetAncestor($hitWindow, 2) -ne $hwnd)) {
+        throw "$Label did not reach AniLib at ($($Point.X),$($Point.Y)); $(Get-PointerDiagnostics $Point)"
     }
     $hit = [AniLibCaptionSmoke]::HitTest($hwnd, $Point)
     if ($hit -ne 1) { throw "$Label returns Win32 hit zone $hit, not HTCLIENT" }
@@ -105,7 +144,12 @@ try {
         $process.MainWindowHandle -ne [IntPtr]::Zero
     } 'AniLib did not open a window'
     $hwnd = $process.MainWindowHandle
-    [void][AniLibCaptionSmoke]::SetForegroundWindow($hwnd)
+    [uint32]$windowProcess = 0
+    [void][AniLibCaptionSmoke]::GetWindowThreadProcessId($hwnd, [ref]$windowProcess)
+    if ($windowProcess -ne $process.Id -or -not [AniLibCaptionSmoke]::IsWindowVisible($hwnd)) {
+        throw 'Selected HWND is not the visible window of the launched AniLib process'
+    }
+    Raise-SmokeWindow
     Start-Sleep -Milliseconds 800
 
     $before = Get-WindowRect
@@ -144,7 +188,7 @@ try {
     Wait-Until { [AniLibCaptionSmoke]::IsIconic($hwnd) } 'Minimize button did not minimize'
     [void][AniLibCaptionSmoke]::ShowWindowAsync($hwnd, 9) # Restore only to make Close clickable.
     Wait-Until { -not [AniLibCaptionSmoke]::IsIconic($hwnd) } 'Could not restore the minimized test window'
-    [void][AniLibCaptionSmoke]::SetForegroundWindow($hwnd)
+    Raise-SmokeWindow
     Write-Output 'Caption minimize changed native window state'
 
     Click-TitleButton 22 'Close'
