@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/anilib-wordmark.svg" width="880" alt="AniLib Desktop: каталог, плеер, личная библиотека" />
+  <img src="src-tauri/icons/128x128.png" width="104" height="104" alt="Иконка приложения AniLib Desktop" />
 </p>
 
 <h1 align="center">AniLib Desktop</h1>
