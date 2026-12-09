@@ -47,7 +47,8 @@ fn icon_button(
         .size(px(32.0)).flex_none().flex().items_center().justify_center()
         .rounded_md().border_1().border_color(rgb(p.chrome))
         .when(enabled, |button| button.cursor_pointer()
-            .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.border_color(rgb(p.accent)))
+            .hover(|s| s.bg(rgb(if id == "window-close" { 0xb63246 } else { p.hover })))
+            .focus(|s| s.border_color(rgb(p.accent)))
             .tooltip(tooltip(label, p)))
         .child(icon(glyph, if enabled { p.text } else { 0x66666c }, 16.0))
 }
@@ -123,7 +124,7 @@ impl WindowState {
                         if maximized { "Восстановить" } else { "Развернуть" }, p, true)
                         .on_click(|_, w, _| { w.zoom_window(); w.refresh(); }))
                     .child(icon_button("window-close", "close", "Закрыть", p, true)
-                        .hover(|s| s.bg(rgb(0xb63246))).on_click(|_, w, _| w.remove_window())))
+                        .on_click(|_, w, _| w.remove_window())))
             })
     }
 
