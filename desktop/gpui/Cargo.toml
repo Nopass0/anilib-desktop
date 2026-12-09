@@ -1,0 +1,45 @@
+[package]
+name = "anilib-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[features]
+default = ["native-ui"]
+native-ui = ["dep:gpui"]
+
+[[bin]]
+name = "anilib-native"
+path = "src/main.rs"
+required-features = ["native-ui"]
+
+[dependencies]
+gpui = { version = "=0.2.2", optional = true, default-features = false, features = ["x11"] }
+base64 = "0.22"
+log = "0.4"
+parking_lot = "0.12"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip", "brotli"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
+url = "2"
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }

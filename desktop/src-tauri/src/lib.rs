@@ -33,6 +33,13 @@ use tauri::Manager;
 
 use crate::commands::AppState;
 
+impl From<tauri::Error> for error::AppError {
+    /// Maps Tauri runtime errors (window creation etc.) to [`error::AppError::Other`].
+    fn from(e: tauri::Error) -> Self {
+        error::AppError::Other(e.to_string())
+    }
+}
+
 /// Builds all services and runs the application (blocks until exit).
 ///
 /// # Panics

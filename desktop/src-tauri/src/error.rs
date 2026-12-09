@@ -107,13 +107,6 @@ impl From<reqwest::Error> for AppError {
     }
 }
 
-impl From<tauri::Error> for AppError {
-    /// Maps Tauri runtime errors (window creation etc.) to [`AppError::Other`].
-    fn from(e: tauri::Error) -> Self {
-        AppError::Other(e.to_string())
-    }
-}
-
 /// Result alias used by every fallible backend function.
 pub type AppResult<T> = Result<T, AppError>;
 
