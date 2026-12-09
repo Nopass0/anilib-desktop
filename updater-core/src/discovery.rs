@@ -52,8 +52,12 @@ impl Request {
     pub fn url(&self) -> &str { &self.url }
     pub fn max_bytes(&self) -> u64 { self.limit }
 
-    /// Listing requests must not redirect; release asset requests may redirect
-    /// only under the caller-enforced GitHub asset CDN policy.
+    #[cfg(feature = "discovery-http")]
+    pub(crate) fn listing_page(&self) -> Option<u8> {
+        match self.kind { Kind::Listing(n) => Some(n), _ => None }
+    }
+
+    /// Listing requests may not redirect; asset requests are separately guarded.
     pub fn is_release_asset(&self) -> bool {
         !matches!(self.kind, Kind::Listing(_))
     }
