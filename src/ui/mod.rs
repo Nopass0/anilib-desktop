@@ -95,6 +95,24 @@ pub(crate) struct WindowState {
     filter_dictionaries: FilterDictionaries,
 }
 
+/// Fit the Tauri-sized default to a small display before the platform centers it.
+/// A reserved margin leaves the title bar and system panel reachable after decorations.
+fn fit_window_size(display: Option<(f32, f32)>) -> (f32, f32) {
+    let Some((width, height)) = display else {
+        return (1360.0, 860.0);
+    };
+    ((width - 48.0).clamp(320.0, 1360.0), (height - 64.0).clamp(240.0, 860.0))
+}
+
+#[cfg(test)]
+#[test]
+fn opening_size_keeps_all_window_buttons_on_small_displays() {
+    assert_eq!(fit_window_size(None), (1360.0, 860.0));
+    assert_eq!(fit_window_size(Some((1920.0, 1080.0))), (1360.0, 860.0));
+    assert_eq!(fit_window_size(Some((1024.0, 768.0))), (976.0, 704.0));
+    assert_eq!(fit_window_size(Some((800.0, 600.0))), (752.0, 536.0));
+}
+
 /// Build an account view in the host; the shell only mounts it on the account route.
 pub(crate) type AccountFactory = fn(&mut App, &AnimeApi, &Arc<tokio::runtime::Runtime>) -> AnyView;
 
@@ -104,7 +122,12 @@ pub(crate) fn open(
     api: AnimeApi,
     account_factory: Option<AccountFactory>,
 ) {
-    let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+    let display = cx.primary_display().map(|display| {
+        let size = display.bounds().size;
+        (f32::from(size.width), f32::from(size.height))
+    });
+    let (width, height) = fit_window_size(display);
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let preferences = Preferences::for_current_user();
     let theme = preferences.load();
     let account = account_factory.map(|factory| factory(cx, &api, &runtime));
@@ -117,7 +140,7 @@ pub(crate) fn open(
                 ..Default::default()
             }),
             window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(960.0), px(600.0))),
+            window_min_size: Some(size(px(width.min(960.0)), px(height.min(600.0)))),
             app_id: Some("ru.anilib.native".into()),
             ..Default::default()
         },
