@@ -1,0 +1,169 @@
+name: Verify real Windows GPUI hit targets using the released installer candidate
+on:
+  push:
+    branches: [capture/anilib-gpui-windows-hittest]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-window:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Wait for the exact Windows package and verify its portable executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          for ($i=0; $i -lt 42; $i++) {
+            $build = gh api repos/Nopass0/anilib-desktop/actions/runs/48396754463 | ConvertFrom-Json
+            if ($build.head_sha -ne 'd4f98aeb3cca9db80c85fdb159f1ea59f83603d8') { throw 'Unexpected Windows package run' }
+            if ($build.status -eq 'completed') { break }
+            Start-Sleep -Seconds 12
+          }
+          if ($build.conclusion -ne 'success') { throw 'Installer candidate has not passed its own tests' }
+          gh run download 48396754463 --repo Nopass0/anilib-desktop --name anilib-gpui-nightly-windows-x64 --dir temp-pkg
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed' }
+          if (-not (Select-String -LiteralPath temp-pkg/BUILD-INFO.txt -Pattern '^source_commit=2a12fc48ba7ec258436b2dc4a200cc301ac45a73$' -Quiet)) { throw 'Wrong executable source provenance' }
+          $items = @(Get-ChildItem -LiteralPath temp-pkg -File -Filter '*-portable.exe')
+          if ($items.Count -ne 1) { throw 'Expected one portable binary' }
+          $exe = $items[0]
+          $line = @(Get-Content -LiteralPath temp-pkg/SHA256SUMS.txt | Where-Object { $_ -cmatch ('^[a-f0-9]{64}  ' + [Regex]::Escape($exe.Name) + '$') })
+          if ($line.Count -ne 1 -or ((Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $line[0].Substring(0,64))) { throw 'Portable package hash mismatch' }
+          "TEST_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Click titlebar controls and inspect real Win32 window state
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force proof | Out-Null
+          $helper = @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Threading;
+          public static class NativeUI {
+            [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+            [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+            [DllImport("user32.dll")] public static extern int GetSystemMetrics(int which);
+            [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+            public static int HitAt(IntPtr h, int x, int y) {
+              Move(x,y); Thread.Sleep(120);
+              UIntPtr result; int point = (y<<16)|(x&0xffff);
+              return SendMessageTimeoutW(h, 0x84, UIntPtr.Zero, (IntPtr)point, 0x0002, 500, out result)==IntPtr.Zero ? -99 : (int)result.ToUInt64();
+            }
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extraInfo);
+            public static void Move(int x, int y) { Point p; if (!SetCursorPos(x, y) || !GetCursorPos(out p) || p.X != x || p.Y != y) throw new InvalidOperationException("Pointer did not reach the on-screen target: "+x+","+y); }
+            public static void Down() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
+            public static void Up() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
+            public static void Click(int x, int y) { Move(x, y); Thread.Sleep(220); Down(); Thread.Sleep(90); Up(); }
+          }
+          '@
+          Add-Type -TypeDefinition $helper
+          function Wait-True([scriptblock] $predicate, [string] $why) {
+            for ($attempt = 0; $attempt -lt 40; $attempt++) {
+              if (& $predicate) { return }
+              Start-Sleep -Milliseconds 250
+            }
+            throw $why
+          }
+          function Bounds {
+            $r = [NativeUI+Rect]::new()
+            if (-not [NativeUI]::GetWindowRect($h, [ref]$r)) { throw 'Window geometry not available' }
+            return $r
+          }
+          function Find-Hit([int] $offset, [int] $expected, [bool] $drag=$false) {
+            $r = Bounds
+            $centerX = if ($drag) { $r.Left + 270 } else { $r.Right - [int][Math]::Round($offset * $scale) }
+            $found = @()
+            foreach ($dy in @(20,14,28)) {
+              foreach ($dx in @(0,-7,7,-15,15,-22,22,-35,35)) {
+                $px = $centerX+$dx
+                $py = $r.Top+[int][Math]::Round($dy*$scale)
+                if ($px -lt 0 -or $py -lt 0 -or $px -ge $deskWidth -or $py -ge $deskHeight) { continue }
+                $hit = [NativeUI]::HitAt($h,$px,$py)
+                if ($hit -eq $expected) {
+                  Record "Native hit $expected at $px,$py; outer frame $($r.Left),$($r.Top)—$($r.Right),$($r.Bottom)"
+                  return @($px,$py)
+                }
+                $found += "$px,$py=$hit"
+              }
+            }
+            throw "Missing native hit target $expected from visible positions: $($found -join ' ')"
+          }
+          function Click-Right([int] $offset) {
+            $expected = switch ($offset) { 22 {20} 66 {9} 110 {8} default {throw 'Invalid titlebar control'} }
+            $target = @(Find-Hit $offset $expected)
+            [NativeUI]::Click($target[0],$target[1])
+          }
+          function Record([string] $line) {
+            Write-Host $line
+            Add-Content -LiteralPath proof/window-controls.txt -Value $line
+          }
+          $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP 'AniLibNativeAnimatedControls'
+          $prefs=Join-Path $env:LOCALAPPDATA 'AniLibNative'
+          New-Item -ItemType Directory -Force $prefs | Out-Null
+          '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
+          $app = Start-Process -FilePath $env:TEST_EXE -PassThru -RedirectStandardError (Join-Path $PWD 'proof/native.log')
+          try {
+            Wait-True { $app.Refresh(); -not $app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'Native app did not open a window'
+            $h = $app.MainWindowHandle
+            $scale = [NativeUI]::GetDpiForWindow($h) / 96.0
+            if ($scale -lt 1) { $scale = 1.0 }
+            [NativeUI]::SetForegroundWindow($h) | Out-Null
+            Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not provide an interactive foreground window'
+            Start-Sleep -Milliseconds 500
+            $old = Bounds
+            $deskWidth = [NativeUI]::GetSystemMetrics(0)
+            $deskHeight = [NativeUI]::GetSystemMetrics(1)
+            if ($old.Left -lt -10 -or $old.Top -lt -10 -or $old.Right -gt ($deskWidth+10) -or $old.Bottom -gt ($deskHeight+10)) { throw "Default window not fully in view" }
+            Record "PASS visible startup on $deskWidth x $deskHeight display"
+            $target=@(Find-Hit 0 2 $true)
+            $x=$target[0]
+            $y=$target[1]
+            [NativeUI]::Move($x, $y)
+            Start-Sleep -Milliseconds 200
+            [NativeUI]::Down()
+            try {
+              Start-Sleep -Milliseconds 350
+              [NativeUI]::Move($x,($y+25))
+              Start-Sleep -Milliseconds 100
+              [NativeUI]::Move($x,($y+45))
+              Start-Sleep -Milliseconds 200
+            } finally { [NativeUI]::Up() }
+            Wait-True { $new = Bounds; [Math]::Abs($new.Left - $old.Left) + [Math]::Abs($new.Top - $old.Top) -ge 25 } 'Titlebar drag did not move the native window'
+            Record 'PASS Windows titlebar drag moved the native rectangle'
+            Click-Right 66
+            Wait-True { [NativeUI]::IsZoomed($h) } 'Maximize button did not maximize the window'
+            Record 'PASS Windows maximize button'
+            Click-Right 66
+            Wait-True { -not [NativeUI]::IsZoomed($h) } 'Restore button did not restore the window'
+            Record 'PASS Windows restore button'
+            Click-Right 110
+            Wait-True { [NativeUI]::IsIconic($h) } 'Minimize button did not minimize the window'
+            Record 'PASS Windows minimize button'
+            [NativeUI]::ShowWindow($h, 9) | Out-Null
+            [NativeUI]::SetForegroundWindow($h) | Out-Null
+            Wait-True { -not [NativeUI]::IsIconic($h) -and [NativeUI]::GetForegroundWindow() -eq $h } 'Window did not restore to foreground'
+            Start-Sleep -Milliseconds 550
+          Click-Right 22
+            Wait-True { -not [NativeUI]::IsWindow($h) } 'Close button did not destroy its native window'
+            Record 'PASS Windows close button'
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-gpui-windows-hittest
+          path: proof
+          if-no-files-found: warn
