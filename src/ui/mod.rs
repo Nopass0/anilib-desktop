@@ -1,0 +1,313 @@
+//! Native shell, page data loading and focused keyboard dispatch.
+
+mod chrome;
+mod icons;
+mod pages;
+mod routing;
+
+use std::{
+    borrow::Cow,
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
+};
+
+use anilib_native::{
+    api::{AnimeApi, models::{AnimeSummary, Page}},
+    catalog::{self, Feed, Title},
+    error::{AppError, AppResult},
+};
+use gpui::{
+    AnyView, App, AppContext as _, AssetSource, Bounds, Context, FocusHandle, KeyDownEvent, Render,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px,
+    rgb, size,
+};
+use routing::{History, Route, Section};
+
+pub const LOGO_PATH: &str = "anilib.png";
+const LOGO: &[u8] = include_bytes!("../../assets/anilib.png");
+
+/// Compile the canonical app logo and monochrome controls into the native app.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(if path == LOGO_PATH {
+            Some(Cow::Borrowed(LOGO))
+        } else {
+            icons::asset(path).map(|text| Cow::Owned(text.into_bytes()))
+        })
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(if path.is_empty() {
+            std::iter::once(LOGO_PATH).chain(icons::NAMES.iter().copied()).map(Into::into).collect()
+        } else {
+            vec![]
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Appearance {
+    #[default]
+    Graphite,
+    Midnight,
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    background: u32,
+    chrome: u32,
+    panel: u32,
+    hover: u32,
+    border: u32,
+    text: u32,
+    muted: u32,
+    accent: u32,
+}
+
+impl Appearance {
+    fn palette(self) -> Palette {
+        match self {
+            Self::Graphite => Palette {
+                background: 0x1c1c1e, chrome: 0x202023, panel: 0x28282b, hover: 0x35353a,
+                border: 0x37373b, text: 0xf4f4f5, muted: 0xa9a9ae, accent: 0x9a96ff,
+            },
+            Self::Midnight => Palette {
+                background: 0x10111a, chrome: 0x171822, panel: 0x1e2030, hover: 0x2b3048,
+                border: 0x32364c, text: 0xe9ebf8, muted: 0xa6aac0, accent: 0xada1ff,
+            },
+        }
+    }
+}
+
+enum Content {
+    Loading,
+    Feed(Page<AnimeSummary>),
+    Title(Box<Title>),
+    Error(&'static str),
+    Static,
+}
+
+pub(crate) struct WindowState {
+    runtime: Arc<tokio::runtime::Runtime>,
+    api: AnimeApi,
+    page_focus: FocusHandle,
+    search_focus: FocusHandle,
+    account: Option<AnyView>,
+    history: History,
+    search: String,
+    appearance: Appearance,
+    generation: u64,
+    latest: Arc<AtomicU64>,
+    slots: Arc<tokio::sync::Semaphore>,
+    content: Content,
+}
+
+/// Build an account view in the host; the shell only mounts it on the account route.
+pub(crate) type AccountFactory = fn(&mut App, &AnimeApi, &Arc<tokio::runtime::Runtime>) -> AnyView;
+
+pub(crate) fn open(
+    cx: &mut App,
+    runtime: Arc<tokio::runtime::Runtime>,
+    api: AnimeApi,
+    account_factory: Option<AccountFactory>,
+) {
+    let bounds = Bounds::centered(None, size(px(1120.0), px(750.0)), cx);
+    let account = account_factory.map(|factory| factory(cx, &api, &runtime));
+    if let Err(error) = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("AniLib · GPUI".into()),
+                appears_transparent: cfg!(target_os = "windows"),
+                ..Default::default()
+            }),
+            window_decorations: Some(WindowDecorations::Client),
+            window_min_size: Some(size(px(700.0), px(490.0))),
+            app_id: Some("ru.anilib.native".into()),
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(|cx| {
+                let page_focus = cx.focus_handle();
+                page_focus.focus(window);
+                let mut state = WindowState {
+                    runtime, api, page_focus, account,
+                    search_focus: cx.focus_handle().tab_stop(true),
+                    history: History::default(),
+                    search: String::new(),
+                    appearance: Appearance::default(),
+                    generation: 0,
+                    latest: Arc::new(AtomicU64::new(0)),
+                    slots: Arc::new(tokio::sync::Semaphore::new(2)),
+                    content: Content::Loading,
+                };
+                state.load_route(cx);
+                state
+            })
+        },
+    ) {
+        eprintln!("Could not open AniLib: {error}");
+        cx.quit();
+    } else {
+        cx.activate(true);
+    }
+}
+
+impl WindowState {
+    fn palette(&self) -> Palette {
+        self.appearance.palette()
+    }
+
+    fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.push(route) {
+            self.page_focus.focus(window);
+            self.load_route(cx);
+        }
+    }
+
+    fn history_go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = if forward { self.history.forward() } else { self.history.back() };
+        if changed {
+            self.page_focus.focus(window);
+            self.load_route(cx);
+        }
+    }
+
+    fn load_route(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.latest.store(generation, Ordering::Relaxed);
+        let route = self.history.current().clone();
+        self.search = match &route {
+            Route::Feed { query, .. } => query.clone(),
+            _ => String::new(),
+        };
+        if matches!(route, Route::Static(_)) {
+            self.content = Content::Static;
+            cx.notify();
+            return;
+        }
+        self.content = Content::Loading;
+        cx.notify();
+
+        let (slots, latest, api) = (self.slots.clone(), self.latest.clone(), self.api.clone());
+        let task = self.runtime.spawn(async move {
+            let _permit = slots.acquire().await.map_err(|_| AppError::Cancelled)?;
+            if latest.load(Ordering::Relaxed) != generation {
+                return Err(AppError::Cancelled);
+            }
+            // Do not abort an already active request, so its cache guard settles normally.
+            match route {
+                Route::Feed { section, page, query } => {
+                    let feed = if section == Section::Latest { Feed::Latest } else { Feed::Catalog };
+                    catalog::load(&api, feed, page, &query).await.map(Content::Feed)
+                }
+                Route::Details(summary) => catalog::title(&api, &summary).await
+                    .map(|title| Content::Title(Box::new(title))),
+                Route::Static(_) => Ok(Content::Static),
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result: Result<AppResult<Content>, _> = task.await;
+            let _ = weak.update(cx, |state, cx| {
+                if state.generation != generation {
+                    return;
+                }
+                state.content = match result {
+                    Ok(Ok(content)) => content,
+                    Ok(Err(error)) => Content::Error(match error.kind() {
+                        "blocked" => "Сервис отказал в запросе. Попробуйте позднее.",
+                        "auth" => "Запись недоступна в гостевом режиме.",
+                        "parse" => "Ответ сервиса имеет неожиданный формат.",
+                        _ => "Не удалось загрузить данные. Проверьте подключение.",
+                    }),
+                    Err(_) => Content::Error("Не удалось завершить загрузку."),
+                };
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn turn_page(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Route::Feed { section, page, query } = self.history.current().clone() {
+            self.navigate(Route::Feed {
+                section, page: page.saturating_add_signed(delta).max(1), query,
+            }, window, cx);
+        }
+    }
+
+    fn submit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.trim().to_owned();
+        let route = Route::Feed { section: Section::Catalog, page: 1, query };
+        if *self.history.current() == route {
+            self.page_focus.focus(window);
+            self.load_route(cx);
+        } else {
+            self.navigate(route, window, cx);
+        }
+    }
+
+    fn edit_search(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_focus.is_focused(window) { return; }
+        let key = &event.keystroke;
+        if (key.modifiers.control || key.modifiers.platform) && key.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.insert_search(&text);
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if !key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform {
+            match key.key.as_str() {
+                "enter" => self.submit_search(window, cx),
+                "escape" => { self.page_focus.focus(window); cx.notify(); }
+                "backspace" => { self.search.pop(); cx.notify(); }
+                _ => {
+                    let Some(text) = key.key_char.as_deref() else { return; };
+                    self.insert_search(text);
+                    cx.notify();
+                }
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    fn insert_search(&mut self, text: &str) {
+        let remaining = 128usize.saturating_sub(self.search.chars().count());
+        self.search.extend(text.chars().filter(|c| !c.is_control()).take(remaining));
+    }
+
+    fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.key == "tab" && !key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform {
+            if key.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
+            cx.stop_propagation();
+            return;
+        }
+        if self.history.current().active() == Some(Section::Account) { return; }
+        if key.key == "l" && (key.modifiers.control || key.modifiers.platform) {
+            self.search_focus.focus(window);
+        } else if self.search_focus.is_focused(window) {
+            return;
+        } else if key.modifiers.alt && matches!(key.key.as_str(), "left" | "right") {
+            self.history_go(key.key == "right", window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Render for WindowState {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        div().size_full().flex().flex_col()
+            .bg(rgb(p.background)).text_color(rgb(p.text))
+            .track_focus(&self.page_focus)
+            .on_key_down(cx.listener(Self::keyboard))
+            .child(self.titlebar(window, cx))
+            .child(div().flex().flex_1().min_h_0()
+                .child(self.rail(cx))
+                .child(self.page(cx)))
+    }
+}
