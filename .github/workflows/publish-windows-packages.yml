@@ -66,8 +66,8 @@ jobs:
             notes="Стабильная AniLib Desktop для Windows x64. Сборка Tauri, отдельные NSIS и MSI. Обе установки проверены на Windows runner. Выберите один установщик. Authenticode не настроен; сверяйте SHA-256. Автообновление пока не включено."
           else
             [[ "$CHANNEL" == experimental && "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+-experimental\.[1-9][0-9]*$ && "$SOURCE_BRANCH" == experimental ]]
-            grep -Fx "source_commit=$SOURCE_COMMIT" input/BUILD-INFO.txt
-            grep -Fx "installer_smoke=silent-install-and-uninstall" input/BUILD-INFO.txt
+            tr -d '\r' < input/BUILD-INFO.txt | grep -Fx "source_commit=$SOURCE_COMMIT"
+            tr -d '\r' < input/BUILD-INFO.txt | grep -Fx "installer_smoke=silent-install-and-uninstall"
             nsis=(input/*-setup.exe)
             portable=(input/*-portable.exe)
             [[ ${#nsis[@]} == 1 && ${#portable[@]} == 1 ]]
