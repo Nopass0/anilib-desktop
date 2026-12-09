@@ -1,0 +1,105 @@
+name: Publish tested Windows packages
+on:
+  push:
+    branches: ['release/anilib-publish-stable-020']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: Nopass0/anilib-desktop
+      BUILD_RUN: '48385324933'
+      BUILD_COMMIT: 'cd41b042a46ca4b3ce128b7168efb94e6ecd00b9'
+      SOURCE_COMMIT: '45ffc71dedbf254c1825fb4a5f3eaf294ac2e191'
+      RELEASE_COMMIT: '63d249913195b05990ef5dd298301ffa4bc0241e'
+      EXPECTED_TREE: '846672383a5aeee7b749c9b26378770c3b5d010a'
+      ARTIFACT: 'anilib-stable-candidate-0.2.0-windows-x64'
+      BUILD_BRANCH: 'release/anilib-stable-build'
+      SOURCE_BRANCH: 'main'
+      TAG: 'v0.2.0'
+      CHANNEL: 'stable'
+    steps:
+      - name: Require exact successful Windows packaging workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "$REPOSITORY" ]]
+          [[ "$GITHUB_REF" == 'refs/heads/release/anilib-publish-stable-020' ]]
+          gh api "repos/$REPOSITORY/actions/runs/$BUILD_RUN" | jq -e \
+            --arg build "$BUILD_COMMIT" --arg branch "$BUILD_BRANCH" \
+            '.head_sha == $build and .head_branch == $branch and .status == "completed"' >/dev/null
+          gh api "repos/$REPOSITORY/actions/runs/$BUILD_RUN/jobs" | jq -e '[.jobs[] | select(.name=="package" and .conclusion=="success")] | length == 1' >/dev/null
+          gh api "repos/$REPOSITORY/actions/runs/48389182614" | jq -e '.head_sha=="72466bf2894bc5d225fdbf5e316ee9da146d794d" and .head_branch=="release/anilib-stable-smoke" and .conclusion=="success"' >/dev/null
+          gh api "repos/$REPOSITORY/actions/runs/48389182614/jobs" | jq -e '[.jobs[] | select((.name=="installer-smoke (msi)" or .name=="installer-smoke (nsis)") and .conclusion=="success")] | length == 2' >/dev/null
+          actual_tree=$(gh api "repos/$REPOSITORY/git/commits/$RELEASE_COMMIT" --jq .tree.sha)
+          [[ "$actual_tree" == "$EXPECTED_TREE" ]]
+          source_tree=$(gh api "repos/$REPOSITORY/git/commits/$SOURCE_COMMIT" --jq .tree.sha)
+          [[ "$source_tree" == "$EXPECTED_TREE" ]]
+          main=$(gh api "repos/$REPOSITORY/git/ref/heads/$SOURCE_BRANCH" --jq .object.sha)
+          [[ $(gh api "repos/$REPOSITORY/compare/$RELEASE_COMMIT...$main" --jq .status) =~ ^(ahead|identical)$ ]]
+          if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; not replacing anything."
+            exit 1
+          fi
+          if gh api "repos/$REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists; not replacing anything."
+            exit 1
+          fi
+      - name: Verify and publish the correct channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir input output
+          gh run download "$BUILD_RUN" --repo "$REPOSITORY" --name "$ARTIFACT" --dir input
+          shopt -s nullglob
+          if [[ "$CHANNEL" == stable ]]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE_BRANCH" == main ]]
+            jq -e --arg build "$BUILD_COMMIT" '.commit == $build and .architecture == "x86_64" and .channel == "stable-candidate"' input/build-info.json >/dev/null
+            nsis=(input/*-setup.exe)
+            msi=(input/*.msi)
+            [[ ${#nsis[@]} == 1 && ${#msi[@]} == 1 ]]
+            checkfiles=("$(basename "${nsis[0]}")" "$(basename "${msi[0]}")")
+            outfiles=(AniLib-Setup.exe AniLib-x64.msi)
+            release_flags=(--latest)
+            title="AniLib Desktop $TAG"
+            notes="Стабильная AniLib Desktop для Windows x64. Сборка Tauri, отдельные NSIS и MSI. Обе установки проверены на Windows runner. Выберите один установщик. Authenticode не настроен; сверяйте SHA-256. Автообновление пока не включено."
+          else
+            [[ "$CHANNEL" == experimental && "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+-experimental\.[1-9][0-9]*$ && "$SOURCE_BRANCH" == experimental ]]
+            grep -Fx "source_commit=$SOURCE_COMMIT" input/BUILD-INFO.txt
+            grep -Fx "installer_smoke=silent-install-and-uninstall" input/BUILD-INFO.txt
+            nsis=(input/*-setup.exe)
+            portable=(input/*-portable.exe)
+            [[ ${#nsis[@]} == 1 && ${#portable[@]} == 1 ]]
+            checkfiles=("$(basename "${nsis[0]}")" "$(basename "${portable[0]}")")
+            outfiles=(AniLib-GPUI-Nightly-Setup.exe AniLib-GPUI-Nightly-Portable.exe)
+            release_flags=(--prerelease --latest=false)
+            title="AniLib GPUI Nightly ${TAG#gpui-}"
+            notes="Экспериментальная AniLib GPUI для Windows x64 без WebView. Устанавливается отдельно от стабильной AniLib для текущего пользователя. Установка и удаление проверены на Windows runner. Authenticode не настроен; сверяйте SHA-256. Автообновление пока не включено."
+          fi
+          python3 - "${checkfiles[@]}" <<'PY'
+          import hashlib, pathlib, re, sys
+          root = pathlib.Path("input")
+          rows = (root / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+          expected = set(sys.argv[1:])
+          seen = set()
+          for line in rows:
+              m = re.fullmatch(r"([a-f0-9]{64})  ([^/\\\x00]+)", line)
+              if m is None or m[2] not in expected or m[2] in seen:
+                  raise SystemExit("Unexpected checksum record")
+              seen.add(m[2])
+              with (root / m[2]).open("rb") as file:
+                  if hashlib.file_digest(file, "sha256").hexdigest() != m[1]:
+                      raise SystemExit("Installer hash mismatch")
+          if seen != expected:
+              raise SystemExit("Missing checksum")
+          PY
+          for i in "${!outfiles[@]}"; do
+            cp -- "input/${checkfiles[i]}" "output/${outfiles[i]}"
+          done
+          (cd output && sha256sum -- "${outfiles[@]}" > SHA256SUMS.txt)
+          gh release create "$TAG" --repo "$REPOSITORY" --target "$RELEASE_COMMIT" \
+            --title "$title" --notes "$notes" "${release_flags[@]}" output/*
