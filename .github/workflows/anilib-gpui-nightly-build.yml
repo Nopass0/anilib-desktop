@@ -1,0 +1,46 @@
+name: Build AniLib GPUI Nightly installer
+on:
+  push:
+    branches: [release/anilib-experimental-build-polished]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/release/anilib-experimental-build-polished'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact native source and allowed recipe files
+        shell: pwsh
+        run: |
+          $source = 'd05161e9619cf31c1396d34d2e63274f455c3c1f'
+          if ((git rev-parse "$source^{tree}").Trim() -ne '6da5aae3c05e5d8ced0f440bacd0486e6f35f3f9') { throw 'Unexpected GPUI source tree' }
+          git merge-base --is-ancestor $source HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Build branch does not descend from the pinned experimental commit' }
+          $unexpected = git diff --name-only --no-renames $source HEAD | Where-Object {
+            $_ -ne '.github/workflows/anilib-gpui-nightly-build.yml' -and -not $_.StartsWith('platform/windows/nightly/')
+          }
+          if ($unexpected) { throw "The build branch modifies application source: $unexpected" }
+          "ANILIB_SOURCE=$source" >> $env:GITHUB_ENV
+      - name: Install the NSIS compiler
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+      - name: Build and smoke-test the Windows installer
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the x64 MSVC target' }
+          ./platform/windows/nightly/build.ps1 -SourceCommit $env:ANILIB_SOURCE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anilib-gpui-nightly-windows-x64
+          path: dist/ani-nightly/*
+          if-no-files-found: error
+          retention-days: 10
