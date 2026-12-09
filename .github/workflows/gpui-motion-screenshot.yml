@@ -1,0 +1,94 @@
+name: Verify native AniLib motion and reduced motion
+on:
+  push:
+    branches: [capture/anilib-gpui-motion]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/capture/anilib-gpui-motion'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a570cf9b8d9e3e32a03aca8496d399cb386a4225
+          persist-credentials: false
+      - name: Assert exact experimental source
+        run: test "$(git rev-parse HEAD^{tree})" = 388be2a7004d05c0a40287a979d7345ea7873827
+      - name: Install a virtual X11 display and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick fonts-dejavu-core openbox x11-utils vulkan-tools
+      - name: Build and capture the native application
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          mkdir -p captures sandbox-home
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export XDG_CACHE_HOME="$PWD/sandbox-home/cache"
+          export XDG_CONFIG_HOME="$PWD/sandbox-home/config"
+          export XDG_DATA_HOME="$PWD/sandbox-home/data"
+          export XDG_STATE_HOME="$PWD/sandbox-home/state"
+          export XDG_SESSION_TYPE=x11
+          export XDG_RUNTIME_DIR="$PWD/sandbox-home/runtime"
+          install -d -m 0700 "$XDG_RUNTIME_DIR"
+          export RUST_BACKTRACE=1
+          export RUST_LOG=gpui=debug,blade_graphics=debug
+          mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail <<'BASH'
+          openbox >captures/window-manager.log 2>&1 &
+          for i in $(seq 1 20); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break; sleep 0.5; done
+          vulkaninfo --summary >captures/vulkan.log 2>&1 || true
+          profile="$XDG_CONFIG_HOME/AniLibNative"
+          mkdir -p "$profile"
+          start_app() {
+            ./target/debug/anilib-native >>captures/native.log 2>&1 &
+            pid=$!
+            wid=""
+            for i in $(seq 1 30); do
+              wid=$(xdotool search --onlyvisible --name 'AniLib' | tail -n 1 || true)
+              if [[ -n "$wid" ]]; then break; fi
+              if ! kill -0 "$pid" 2>/dev/null; then cat captures/native.log; return 1; fi
+              sleep 1
+            done
+            test -n "$wid"
+            xdotool windowactivate --sync "$wid"
+            sleep 4
+          }
+          printf '%s\n' '{"version":1,"theme":"aurora","reduce_motion":false}' > "$profile/preferences.json"
+          start_app
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          git rev-parse HEAD >captures/source-commit.txt
+          import -screen -window "$wid" -strip captures/aurora-first.png
+          sleep 0.8
+          import -screen -window "$wid" -strip captures/aurora-second.png
+          moving=$(compare -metric AE captures/aurora-first.png captures/aurora-second.png null: 2>&1 || true)
+          awk -v value="$moving" 'BEGIN { exit !(value+0 > 200) }'
+          echo "PASS active aurora: $moving pixels changed across 800 ms." | tee captures/motion-proof.txt
+          xdotool mousemove --window "$wid" 29 827 click 1
+          xdotool mousemove --window "$wid" 1220 800
+          sleep 1.5
+          import -screen -window "$wid" -strip captures/aurora-settings.png
+          kill "$pid"
+          wait "$pid" || true
+          printf '%s\n' '{"version":1,"theme":"aurora","reduce_motion":true}' > "$profile/preferences.json"
+          start_app
+          import -screen -window "$wid" -strip captures/reduced-first.png
+          sleep 0.8
+          import -screen -window "$wid" -strip captures/reduced-second.png
+          still=$(compare -metric AE captures/reduced-first.png captures/reduced-second.png null: 2>&1 || true)
+          awk -v value="$still" 'BEGIN { exit !(value+0 == 0) }'
+          echo "PASS reduced motion on the same theme: $still pixels changed across 800 ms." | tee -a captures/motion-proof.txt
+          BASH
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-gpui-motion
+          path: captures/
+          if-no-files-found: warn
+          retention-days: 5
