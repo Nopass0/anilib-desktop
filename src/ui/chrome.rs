@@ -77,7 +77,7 @@ impl WindowState {
         let forward = self.history.can_forward();
 
         let brand = drag_area(div().h_full().flex().items_center().gap_2().flex_none()
-            .child(img(LOGO_PATH).size(px(24.0)).flex_none())
+            .child(img(gpui::ImageSource::Resource(gpui::Resource::Embedded(LOGO_PATH.into()))).size(px(24.0)).flex_none())
             .child(div().flex().text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
                 .child("Ani").child(div().text_color(rgb(p.accent)).child("Lib"))));
 
@@ -139,13 +139,13 @@ impl WindowState {
             .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.border_color(rgb(p.accent)))
             .cursor_pointer()
             .child(icon(glyph, if active { p.accent } else { p.muted }, 18.0))
-            .child(section.label())
+            .child(div().max_w_full().truncate().child(section.label()))
             .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::section(section), w, cx)))
     }
 
     pub(super) fn rail(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette();
-        div().id("rail").w(px(89.0)).h_full().min_h_0().flex_none().flex().flex_col()
+        div().id("rail").w(px(104.0)).h_full().min_h_0().flex_none().flex().flex_col()
             .overflow_y_scroll().gap_1().p_2()
             .bg(rgb(p.chrome)).border_r_1().border_color(rgb(p.border))
             .children(NAV.iter().map(|&(section, glyph)| self.nav_item(section, glyph, cx)))

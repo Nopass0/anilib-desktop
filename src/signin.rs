@@ -252,13 +252,18 @@ impl Render for SignIn {
         let mut actions = div().flex().flex_row().flex_wrap().gap_2().tab_group();
         match &self.phase {
             Phase::SignedOut => {
-                panel = panel.child("Вход откроется в системном браузере на официальном сайте. Пароль в приложении не вводится.")
+                panel = panel
+                    .child(div().text_sm().child("Вход откроется на официальном сайте в браузере."))
+                    .child(div().text_sm().child("Пароль в приложении не вводится."))
                     .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Сессия хранится только до закрытия приложения."));
                 actions = actions.child(button("signin-start", "Открыть страницу входа", true, Self::begin, cx));
             }
             Phase::Waiting(_) => {
-                panel = panel.child("После подтверждения скопируйте полную ссылку возврата AniLib из браузера, пока она содержит code и state.")
-                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Если сайт перенаправил вас дальше, начните новую попытку. Не вставляйте пароль или токен."));
+                panel = panel
+                    .child(div().text_sm().child("Скопируйте полную ссылку возврата AniLib из браузера."))
+                    .child(div().text_sm().child("В адресе должны остаться code и state."))
+                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Если адрес изменился, начните вход заново."))
+                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Не вставляйте пароль или токен."));
                 actions = actions
                     .child(button("signin-paste", "Вставить ссылку и войти", true, Self::paste_callback, cx))
                     .child(button("signin-cancel", "Отмена", false, Self::cancel, cx));
