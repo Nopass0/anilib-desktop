@@ -1,7 +1,7 @@
 //! Persistent download list (records + file naming). The download *work* is done by
 //! [`super::manager::MediaManager`]; this module only owns the data.
 
-use std::path::{Path, PathBuf};
+use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,46 @@ pub struct DownloadRecord {
     pub error: Option<String>,
     /// Unix ms of creation.
     pub created_at: i64,
+}
+
+/// Maximum encoded size of the index accepted by a read-only view.
+const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A newest-first window over the local download records.
+pub struct DownloadSnapshot {
+    /// Total records in the index, including any omitted by the caller's display limit.
+    pub count: usize,
+    /// The newest records, up to the caller's display limit.
+    pub records: Vec<DownloadRecord>,
+}
+
+/// Read the persisted download index without changing statuses or touching referenced files.
+///
+/// A missing index is an empty snapshot. Returns an I/O error for an invalid, oversized, or
+/// inaccessible index (including a non-regular index entry), rather than reporting it as empty.
+/// `limit` affects only the returned records, not the full count.
+pub fn read_index(path: &Path, limit: usize) -> io::Result<DownloadSnapshot> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DownloadSnapshot { count: 0, records: Vec::new() });
+        }
+        Err(error) => return Err(error),
+    };
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid download index");
+    if !meta.is_file() || meta.len() > MAX_INDEX_BYTES {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(MAX_INDEX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        return Err(invalid());
+    }
+    let mut records: Vec<DownloadRecord> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let count = records.len();
+    records.sort_by_key(|record| std::cmp::Reverse(record.created_at));
+    records.truncate(limit);
+    Ok(DownloadSnapshot { count, records })
 }
 
 /// Thread-safe list persisted to `downloads.json`.
@@ -249,4 +289,35 @@ mod tests {
         assert!(reloaded.remove("a").expect("rm").is_some());
         assert!(reloaded.list().is_empty());
     }
+    #[test]
+    fn readonly_index_preserves_progress_and_reports_error_instead_of_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("downloads.json");
+        assert_eq!(read_index(&path, 5).unwrap().count, 0);
+        let store = DownloadStore::load(&path);
+        for (id, created_at, received) in [("old", 1, 5), ("new", 2, 30)] {
+            store.upsert(DownloadRecord {
+                id: id.into(),
+                request: req(),
+                status: DownloadStatus::Downloading,
+                received,
+                total: 50,
+                file_path: Some(temp.path().join("absent.mp4").to_string_lossy().into_owned()),
+                error: None,
+                created_at,
+            }).unwrap();
+        }
+        let original = fs::read(&path).unwrap();
+        let snapshot = read_index(&path, 1).unwrap();
+        assert_eq!(snapshot.count, 2);
+        assert_eq!(snapshot.records[0].id, "new");
+        assert_eq!(snapshot.records[0].status, DownloadStatus::Downloading);
+        assert_eq!((snapshot.records[0].received, snapshot.records[0].total), (30, 50));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::write(&path, b"this is not a download index").unwrap();
+        assert!(matches!(read_index(&path, 5), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+        fs::File::create(&path).unwrap().set_len(MAX_INDEX_BYTES + 1).unwrap();
+        assert!(matches!(read_index(&path, 5), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    }
+
 }

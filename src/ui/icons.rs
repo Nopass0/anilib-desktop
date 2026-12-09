@@ -1,11 +1,25 @@
 //! Compact line icons. GPUI colors the mask with the current theme.
 pub const NAMES: &[&str] = &[
     "home", "catalog", "lists", "stats", "moments", "clips", "downloads", "settings",
+    "filter", "sort", "ascending", "descending", "calendar", "star", "layers", "status",
+    "tags", "reset", "check", "exclude",
     "account", "search", "back", "forward", "dice", "keyboard", "spark", "theme", "minimize", "maximize", "restore", "close",
 ];
 
 pub fn asset(name: &str) -> Option<String> {
     let d = match name {
+        "filter" => "M4 5h16l-6 7v6l-4 2v-8Z",
+        "sort" => "M4 6h16M4 12h11M4 18h6",
+        "ascending" => "M12 19V5m-5 5 5-5 5 5",
+        "descending" => "M12 5v14m-5-5 5 5 5-5",
+        "calendar" => "M5 6h14v14H5ZM8 4v4m8-4v4M5 11h14",
+        "star" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z",
+        "layers" => "m12 4 8 4-8 4-8-4 8-4ZM4 12l8 4 8-4M4 16l8 4 8-4",
+        "status" => "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4v4l2.5 1.5",
+        "tags" => "M4 5h8l8 8-7 7-9-9ZM8 9h.1",
+        "reset" => "M5 11a7 7 0 1 1 2 6M5 5v6h6",
+        "check" => "m5 12 4 4 10-10",
+        "exclude" => "M6 12h12",
         "home" => "M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10",
         "catalog" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM15.5 8.5l-2 5-5 2 2-5 5-2Z",
         "lists" => "M5 4v16M9 5v15M13 4v16m3-15 4 14",

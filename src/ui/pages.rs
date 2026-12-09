@@ -29,15 +29,22 @@ fn message(title: &'static str, description: &'static str, p: Palette) -> Div {
 
 impl WindowState {
     pub(super) fn page(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let id = ("section-scroll", self.generation as usize);
+        // Refresh keeps the downloads scroll container and keyboard focus mounted.
+        let scroll_id = if matches!(self.history.current(), Route::Static(Section::Downloads)) {
+            usize::MAX
+        } else {
+            self.generation as usize
+        };
+        let id = ("section-scroll", scroll_id);
         div().id(id).h_full().min_h_0().min_w_0().flex_1().overflow_y_scroll()
             .pt(px(18.0)).pr(px(24.0)).pb(px(48.0)).pl(px(8.0))
             .child(div().mx_auto().w_full().max_w(px(1640.0)).child(match self.history.current() {
                 Route::Static(Section::Settings) => self.settings(window, cx),
+                Route::Static(Section::Downloads) => self.downloads_page(cx),
                 Route::Static(Section::Account) => self.render_account(cx),
                 Route::Static(section) => self.unavailable(*section),
                 Route::Details(_) => self.details(cx),
-                Route::Catalog(request) => self.catalog_page(request, cx),
+                Route::Catalog(request) => self.catalog_page(request, window, cx),
                 Route::Feed { section, page, query } => self.feed(*section, *page, query, cx),
             }))
     }
@@ -60,7 +67,6 @@ impl WindowState {
             Section::Stats => "Экран статистики просмотра ещё не перенесён.",
             Section::Moments => "Работа с сохранёнными моментами пока не подключена к GPUI.",
             Section::Clips => "Редактор и каталог клипов пока не подключены к GPUI.",
-            Section::Downloads => "Сетевой движок сохранён, но управление загрузками пока не подключено.",
             _ => "Этот раздел пока не перенесён.",
         };
         div().child(heading(section.label(), "Экспериментальная сборка GPUI", p))
@@ -68,30 +74,50 @@ impl WindowState {
     }
 
     fn theme_card(&self, theme: &'static Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let p = self.palette();
+        let palette = self.palette();
         let swatch = theme.palette();
         let active = theme.id == self.theme.id;
-        div().id(theme.id).tab_stop(true).w(px(168.0)).h(px(92.0)).flex_none()
-            .rounded(px(12.0)).border_1().border_color(rgb(if active { p.accent } else { p.border }))
-            .bg(linear_gradient(132.0, linear_color_stop(rgb(swatch.hero_start), 0.0),
+        let border = if active { swatch.accent } else { palette.border };
+        let preview = div().w_full().h(px(83.0)).p(px(9.0)).rounded(px(11.0)).border_1()
+            .border_color(rgb(border)).flex().flex_col().gap_2()
+            .bg(linear_gradient(128.0, linear_color_stop(rgb(swatch.hero_start), 0.0),
                 linear_color_stop(rgb(swatch.hero_end), 1.0)))
-            .flex().flex_col().justify_end().gap_1().p_3().cursor_pointer()
-            .hover(|el| el.border_color(rgb(p.muted))).focus(|el| el.border_color(rgb(p.accent)))
-            .child(div().flex().items_center().justify_between().gap_2().text_sm()
-                .text_color(rgb(swatch.text)).font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(div().flex().items_center().justify_between()
+                .child(div().flex().items_center().gap_1()
+                    .children([swatch.accent, swatch.accent_end, swatch.muted].into_iter().map(|color|
+                        div().size(px(4.0)).rounded_full().bg(rgb(color)))))
+                .child(div().w(px(26.0)).h(px(3.0)).rounded_full().bg(gpui::rgba(0xffffff29))))
+            .child(div().flex().gap_1().w_full().items_center()
+                .children((0..4).map(|index|
+                    div().h(px(24.0)).flex_1().rounded(px(4.0)).border_1()
+                        .border_color(gpui::rgba(0xffffff2b))
+                        .bg(gpui::rgba(if index == 0 { 0xffffff21 } else { 0xffffff0e })))))
+            .child(div().h(px(4.0)).w(px(38.0)).rounded_full()
+                .bg(linear_gradient(0.0, linear_color_stop(rgb(swatch.accent), 0.0),
+                    linear_color_stop(rgb(swatch.accent_end), 1.0))));
+        let marker = icon("theme", swatch.accent, 12.0);
+        let marker = if active && !self.reduce_motion {
+            marker.with_animation("active-palette-mark",
+                Animation::new(std::time::Duration::from_millis(185)).with_easing(gpui::ease_in_out),
+                |glyph, progress| glyph.opacity(0.4 + 0.6 * progress)).into_any_element()
+        } else { marker.into_any_element() };
+        div().id(theme.id).tab_stop(true).w(px(168.0)).max_w_full().min_h(px(126.0)).flex_none()
+            .flex().flex_col().gap(px(5.0)).rounded(px(11.0)).cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.control))).focus(|s| s.bg(rgb(palette.hover)))
+            .child(preview)
+            .child(div().flex().items_center().justify_between().gap_1().px_1()
+                .text_sm().text_color(rgb(if active { palette.text } else { palette.muted }))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(div().min_w_0().truncate().child(theme.name))
-                .child({
-                    let dot = div().size(px(8.0)).flex_none().rounded_full().bg(rgb(swatch.accent));
-                    if active && !self.reduce_motion {
-                        dot.with_animation("theme-selected",
-                            Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_in_out),
-                            |element, progress| element.opacity(0.45 + 0.55 * progress)).into_any_element()
-                    } else {
-                        dot.into_any_element()
-                    }
-                }))
-            .child(div().truncate().text_xs().text_color(rgb(swatch.muted)).child(theme.description))
+                .when(active, |el| el.child(marker)))
+            .child(div().px_1().truncate().text_xs().text_color(rgb(palette.muted)).child(theme.description))
             .on_click(cx.listener(move |s, _, _, cx| s.select_theme(theme, cx)))
+            .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
+                    cx.stop_propagation();
+                    s.select_theme(theme, cx);
+                }
+            }))
     }
 
     fn theme_search(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
@@ -136,7 +162,7 @@ impl WindowState {
                     .on_click(cx.listener(|s, _, _, cx| s.toggle_reduce_motion(cx))))
                 .when(!filter.is_empty(), |d| d.child(text_button("clear-theme-filter", "Сбросить", p)
                     .on_click(cx.listener(|s, _, _, cx| { s.theme_search.clear(); cx.notify(); })))))
-            .child(div().flex().flex_wrap().gap(px(14.0))
+            .child(div().flex().flex_wrap().gap(px(12.0))
                 .when(matches.is_empty(), |d| d.child(div().text_sm().text_color(rgb(p.muted)).child("Темы не найдены.")))
                 .children(matches.into_iter().map(|theme| self.theme_card(theme, cx))))
             .child(div().text_size(px(12.5)).text_color(rgb(p.muted))

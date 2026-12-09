@@ -3,6 +3,7 @@
 mod ambient;
 mod chrome;
 mod catalog_filters;
+mod downloads_page;
 mod icons;
 mod pages;
 mod routing;
@@ -66,6 +67,7 @@ enum Content {
     Feed(Page<AnimeSummary>),
     Title(Box<Title>),
     Error(&'static str),
+    Downloads(anilib_native::media::downloads::DownloadSnapshot),
     Static,
 }
 
@@ -310,6 +312,10 @@ impl WindowState {
         };
         if matches!(route, Route::Catalog(_)) && matches!(self.filter_dictionaries, FilterDictionaries::Idle) {
             self.load_filter_dictionaries(cx);
+        }
+        if matches!(route, Route::Static(Section::Downloads)) {
+            self.load_downloads(generation, cx);
+            return;
         }
         if matches!(route, Route::Static(_)) {
             self.content = Content::Static;
