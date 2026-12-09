@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 84ca715d195e5e04d072593f331a8f018ac547ba
+          ref: 411f5d421ef9c03483441a35a474bf8a9bac7945
           persist-credentials: false
       - name: Assert exact experimental source
-        run: test "$(git rev-parse HEAD^{tree})" = ff84cf1fc6cc4f2e7c80cd9193a1c068dc260894
+        run: test "$(git rev-parse HEAD^{tree})" = 8de14d631b520e41905cf2a8c5229b8426fa0b15
       - name: Install a virtual X11 display and software Vulkan
         run: |
           sudo apt-get update
@@ -36,6 +36,7 @@ jobs:
           export XDG_SESSION_TYPE=x11
           export XDG_RUNTIME_DIR="$PWD/sandbox-home/runtime"
           install -d -m 0700 "$XDG_RUNTIME_DIR"
+          export RUST_BACKTRACE=1
           export RUST_LOG=gpui=debug,blade_graphics=debug
           mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
           unset WAYLAND_DISPLAY
