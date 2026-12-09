@@ -6,6 +6,7 @@ mod catalog_filters;
 mod downloads_page;
 mod icons;
 mod pages;
+mod posters;
 mod routing;
 mod prefs;
 mod theme_presets;
@@ -82,6 +83,7 @@ enum FilterDictionaries {
 pub(crate) struct WindowState {
     runtime: Arc<tokio::runtime::Runtime>,
     api: AnimeApi,
+    posters: posters::Posters,
     page_focus: FocusHandle,
     search_focus: FocusHandle,
     account: Option<AnyView>,
@@ -94,8 +96,15 @@ pub(crate) struct WindowState {
     theme_search_focus: FocusHandle,
     preferences: Preferences,
     theme_write_failed: bool,
-    settings_tab: SettingsTab,
+    settings_scroll: gpui::ScrollHandle,
+    catalog_sort_open: bool,
+    catalog_genre_query: String,
+    catalog_genre_focus: FocusHandle,
+    catalog_from_focus: FocusHandle,
+    catalog_to_focus: FocusHandle,
+    catalog_year_draft: Option<(bool, String)>,
     generation: u64,
+    home_slide: usize,
     latest: Arc<AtomicU64>,
     slots: Arc<tokio::sync::Semaphore>,
     content: Content,
@@ -157,7 +166,7 @@ pub(crate) fn open(
                 let page_focus = cx.focus_handle();
                 page_focus.focus(window);
                 let mut state = WindowState {
-                    runtime, api, page_focus, account,
+                    runtime, api, posters: posters::Posters::new(), page_focus, account,
                     search_focus: cx.focus_handle().tab_stop(true),
                     history: History::default(),
                     search: String::new(),
@@ -168,8 +177,14 @@ pub(crate) fn open(
                     theme_search_focus: cx.focus_handle().tab_stop(true),
                     preferences,
                     theme_write_failed: false,
-                    settings_tab: SettingsTab::default(),
-                    generation: 0,
+                    settings_scroll: gpui::ScrollHandle::new(),
+                    catalog_sort_open: false,
+                    catalog_genre_query: String::new(),
+                    catalog_genre_focus: cx.focus_handle().tab_stop(true),
+                    catalog_from_focus: cx.focus_handle().tab_stop(true),
+                    catalog_to_focus: cx.focus_handle().tab_stop(true),
+                    catalog_year_draft: None,
+                    generation: 0, home_slide: 0,
                     latest: Arc::new(AtomicU64::new(0)),
                     slots: Arc::new(tokio::sync::Semaphore::new(2)),
                     content: Content::Loading,
@@ -254,12 +269,20 @@ impl WindowState {
     }
 
     fn open_settings(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_tab = tab;
         self.navigate(Route::section(Section::Settings), window, cx);
+        match tab {
+            SettingsTab::Appearance => self.settings_scroll.set_offset(gpui::point(px(0.0), px(0.0))),
+            SettingsTab::Keys => self.settings_scroll.scroll_to_top_of_item(8),
+        }
         cx.notify();
     }
 
     fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(route, Route::Catalog(_)) {
+            self.catalog_sort_open = false;
+            self.catalog_genre_query.clear();
+            self.catalog_year_draft = None;
+        }
         if self.history.push(route) {
             self.page_focus.focus(window);
             self.load_route(cx);
@@ -293,12 +316,14 @@ impl WindowState {
     }
 
     fn update_catalog_options(
-        &mut self, update: impl FnOnce(&mut CatalogOptions), window: &mut Window, cx: &mut Context<Self>,
+        &mut self, update: impl FnOnce(&mut CatalogOptions), _window: &mut Window, cx: &mut Context<Self>,
     ) {
         let Route::Catalog(request) = self.history.current().clone() else { return; };
         let mut options = request.options.clone();
         update(&mut options);
-        self.navigate(Route::Catalog(request.with_options(options)), window, cx);
+        if self.history.push(Route::Catalog(request.with_options(options))) {
+            self.load_route(cx);
+        }
     }
 
     fn load_route(&mut self, cx: &mut Context<Self>) {
@@ -353,6 +378,8 @@ impl WindowState {
                 state.content = match result {
                     Ok(Ok(Content::Feed(page))) => {
                         state.history.remember_catalog_seed(page.seed.as_deref());
+                        state.home_slide = 0;
+                        state.schedule_posters(&page.items, generation, cx);
                         Content::Feed(page)
                     }
                     Ok(Ok(content)) => content,
@@ -452,7 +479,7 @@ impl Render for WindowState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let page = self.page(window, cx);
-        let page = if !self.reduce_motion && window.is_window_active() {
+        let page = if !self.reduce_motion && window.is_window_active() && !matches!(self.content, Content::Loading) {
             page.with_animation(("page-arrival", self.generation as usize),
                 Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_in_out),
                 |view, progress| view.opacity(0.86 + 0.14 * progress)).into_any_element()

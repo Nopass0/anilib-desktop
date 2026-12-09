@@ -8,7 +8,7 @@ publish = false
 [features]
 default = ["native-ui"]
 native-ui = ["dep:gpui"]
-offline-ai = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "dep:image", "dep:rayon"]
+offline-ai = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "dep:rayon"]
 cuda = ["offline-ai", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 
 [[bin]]
@@ -20,7 +20,7 @@ required-features = ["native-ui"]
 axum = "0.8"
 bytes = "1"
 chacha20poly1305 = { version = "0.10", features = ["getrandom"] }
-image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rayon = { version = "1", optional = true }
 futures-util = "0.3"
 tokio-util = "0.7"
@@ -35,7 +35,7 @@ base64 = "0.22"
 log = "0.4"
 parking_lot = "0.12"
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "stream", "gzip", "brotli"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -44,6 +44,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
 windows = { version = "0.58", features = [
   "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging",
   "Media_Ocr", "Storage_Streams", "Win32_System_WinRT",

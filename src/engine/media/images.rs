@@ -87,6 +87,15 @@ const ALLOWED_SUFFIXES: [&str; 10] = ["imglib.info", "mixlib.me", "cdnlibs.org",
 /// Maximum image size accepted from the CDN (15 MiB).
 const MAX_BYTES: usize = 15 * 1024 * 1024;
 
+/// Read cache entries only after the same byte ceiling used by network responses.
+async fn read_bounded(path: &Path) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await.ok()?.take(MAX_BYTES as u64 + 1);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await.ok()?;
+    (!bytes.is_empty() && bytes.len() <= MAX_BYTES).then_some(bytes)
+}
+
 /// Checks that `raw` is an https URL on an allowed CDN host.
 ///
 /// # Arguments
@@ -150,7 +159,7 @@ pub async fn fetch_cached(dir: &Path, http: &reqwest::Client, raw: &str) -> AppR
         return Ok(hit);
     }
 
-    if let Ok(b) = tokio::fs::read(&path).await {
+    if let Some(b) = read_bounded(&path).await {
         if !b.is_empty() {
             let mime = sniff_mime(&b);
             let bytes = Bytes::from(b);
@@ -189,7 +198,7 @@ pub async fn fetch_cached(dir: &Path, http: &reqwest::Client, raw: &str) -> AppR
             if let Some(hit) = mem_cache().lock().get(&path) {
                 return Ok(hit);
             }
-            if let Ok(b) = tokio::fs::read(&path).await {
+            if let Some(b) = read_bounded(&path).await {
                 if !b.is_empty() {
                     let mime = sniff_mime(&b);
                     return Ok((Bytes::from(b), mime));
@@ -201,7 +210,7 @@ pub async fn fetch_cached(dir: &Path, http: &reqwest::Client, raw: &str) -> AppR
     let _guard = leader_notify.map(|n| InflightGuard(path.clone(), n));
 
     let _permit = fetch_semaphore().acquire().await.map_err(|_| AppError::Other("ошибка очереди загрузки картинок".into()))?;
-    let res = http
+    let mut res = http
         .get(url.as_str())
         .header("User-Agent", USER_AGENT)
         .header("Referer", format!("{SITE_URL}/"))
@@ -213,10 +222,20 @@ pub async fn fetch_cached(dir: &Path, http: &reqwest::Client, raw: &str) -> AppR
     if !status.is_success() {
         return Err(AppError::Http { status: status.as_u16(), message: "картинка недоступна".into() });
     }
-    let bytes = res.bytes().await?;
-    if bytes.len() > MAX_BYTES || bytes.is_empty() {
-        return Err(AppError::Other("картинка пустая или слишком большая".into()));
+    if res.content_length().is_some_and(|size| size > MAX_BYTES as u64) {
+        return Err(AppError::Other("картинка слишком большая".into()));
     }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        if chunk.len() > MAX_BYTES.saturating_sub(body.len()) {
+            return Err(AppError::Other("картинка слишком большая".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if body.is_empty() {
+        return Err(AppError::Other("картинка пустая".into()));
+    }
+    let bytes = Bytes::from(body);
     let mime = sniff_mime(&bytes);
     mem_cache().lock().put(path.clone(), bytes.clone(), mime);
     tokio::fs::create_dir_all(dir).await?;

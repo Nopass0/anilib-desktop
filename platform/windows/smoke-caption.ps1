@@ -1,0 +1,158 @@
+param([Parameter(Mandatory = $true)][string]$Executable)
+$ErrorActionPreference = 'Stop'
+
+# Drive the same pointer events a user would generate. Do not dispatch WM_CLOSE,
+# WM_SYSCOMMAND, etc. to test the buttons, as that bypasses GPUI entirely.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class AniLibCaptionSmoke {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
+        int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, UIntPtr wParam,
+        IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+
+    public static int HitTest(IntPtr hwnd, POINT point) {
+        uint packed = ((uint)(ushort)point.Y << 16) | (ushort)point.X;
+        UIntPtr result;
+        if (SendMessageTimeoutW(hwnd, 0x0084, UIntPtr.Zero, new IntPtr(unchecked((int)packed)),
+                                2, 2000, out result) == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "WM_NCHITTEST timed out");
+        return unchecked((int)result.ToUInt64());
+    }
+}
+'@
+
+function Wait-Until([scriptblock]$Condition, [string]$Failure) {
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    while ([DateTime]::UtcNow -lt $until) {
+        if (& $Condition) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw $Failure
+}
+
+function Get-WindowRect {
+    $rect = [AniLibCaptionSmoke+RECT]::new()
+    if (-not [AniLibCaptionSmoke]::GetWindowRect($hwnd, [ref]$rect)) {
+        throw 'Could not read the AniLib window bounds'
+    }
+    return $rect
+}
+
+function Get-TitlePoint([int]$Inset, [switch]$FromRight) {
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    $point = [AniLibCaptionSmoke+POINT]::new()
+    if (-not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client) -or
+        -not [AniLibCaptionSmoke]::ClientToScreen($hwnd, [ref]$point)) {
+        throw 'Could not convert AniLib client coordinates to the screen'
+    }
+    $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
+    $offset = [int][Math]::Round($Inset * $scale)
+    $point.Y += [int][Math]::Round(20 * $scale)
+    if ($FromRight) { $point.X += $client.Right - $offset } else { $point.X += $offset }
+    return $point
+}
+
+function Move-Pointer([int]$X, [int]$Y) {
+    if (-not [AniLibCaptionSmoke]::SetCursorPos($X, $Y)) {
+        throw "Could not move pointer to ($X,$Y): smoke needs an interactive Windows desktop"
+    }
+}
+
+function Move-ToTarget($Point, [string]$Label) {
+    Move-Pointer $Point.X $Point.Y
+    Start-Sleep -Milliseconds 180
+    if ([AniLibCaptionSmoke]::WindowFromPoint($Point) -ne $hwnd) {
+        throw "$Label is not over the actual AniLib window at ($($Point.X),$($Point.Y))"
+    }
+    $hit = [AniLibCaptionSmoke]::HitTest($hwnd, $Point)
+    if ($hit -ne 1) { throw "$Label returns Win32 hit zone $hit, not HTCLIENT" }
+}
+
+function Click-TitleButton([int]$Inset, [string]$Label) {
+    Move-ToTarget (Get-TitlePoint $Inset -FromRight) $Label
+    [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 90
+    [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+
+$process = Start-Process -FilePath (Resolve-Path $Executable).Path -PassThru
+$priorDpi = [AniLibCaptionSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
+try {
+    Wait-Until {
+        $process.Refresh()
+        if ($process.HasExited) { throw "AniLib exited before opening its window ($($process.ExitCode))" }
+        $process.MainWindowHandle -ne [IntPtr]::Zero
+    } 'AniLib did not open a window'
+    $hwnd = $process.MainWindowHandle
+    [void][AniLibCaptionSmoke]::SetForegroundWindow($hwnd)
+    Start-Sleep -Milliseconds 800
+
+    $before = Get-WindowRect
+    $brand = Get-TitlePoint 34
+    Move-ToTarget $brand 'Drag area over the AniLib brand'
+    $horizontal = if ($before.Left -gt 100) { -64 } else { 64 }
+    [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    try {
+        Start-Sleep -Milliseconds 160
+        foreach ($step in 1..8) {
+            Move-Pointer ($brand.X + $horizontal * $step / 8) ($brand.Y + 8 * $step)
+            Start-Sleep -Milliseconds 65
+        }
+    } finally {
+        [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    Wait-Until {
+        $moved = Get-WindowRect
+        [Math]::Abs($moved.Left - $before.Left) -ge 32 -and
+        [Math]::Abs($moved.Top - $before.Top) -ge 32
+    } 'Dragging the brand did not move the AniLib window'
+    Write-Output 'Caption drag moved window geometry'
+    # Reset geometry only after testing drag, so the Close button is not outside a
+    # narrow runner desktop because of the displacement.
+    if (-not [AniLibCaptionSmoke]::SetWindowPos($hwnd, [IntPtr]::Zero, $before.Left, $before.Top, 0, 0, 5)) {
+        throw 'Could not reset the moved test window to its starting position'
+    }
+
+    Click-TitleButton 66 'Maximize'
+    Wait-Until { [AniLibCaptionSmoke]::IsZoomed($hwnd) } 'Maximize button did not maximize'
+    Click-TitleButton 66 'Restore'
+    Wait-Until { -not [AniLibCaptionSmoke]::IsZoomed($hwnd) } 'Maximize button did not restore'
+    Write-Output 'Caption maximize and restore changed native window state'
+
+    Click-TitleButton 110 'Minimize'
+    Wait-Until { [AniLibCaptionSmoke]::IsIconic($hwnd) } 'Minimize button did not minimize'
+    [void][AniLibCaptionSmoke]::ShowWindowAsync($hwnd, 9) # Restore only to make Close clickable.
+    Wait-Until { -not [AniLibCaptionSmoke]::IsIconic($hwnd) } 'Could not restore the minimized test window'
+    [void][AniLibCaptionSmoke]::SetForegroundWindow($hwnd)
+    Write-Output 'Caption minimize changed native window state'
+
+    Click-TitleButton 22 'Close'
+    Wait-Until { $process.Refresh(); $process.HasExited } 'Close button did not exit AniLib'
+    if ($process.ExitCode -ne 0) { throw "AniLib exited with code $($process.ExitCode)" }
+    Write-Output 'Caption close exited cleanly'
+} finally {
+    [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    if ($priorDpi -ne [IntPtr]::Zero) { [void][AniLibCaptionSmoke]::SetThreadDpiAwarenessContext($priorDpi) }
+    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+}

@@ -8,7 +8,7 @@ mod signin;
 mod ui;
 
 /// Locate a cache reserved for the native client's public responses, never the old session.
-fn public_cache_dir() -> Option<PathBuf> {
+pub(crate) fn public_cache_dir() -> Option<PathBuf> {
     fn absolute_var(key: &str) -> Option<PathBuf> {
         std::env::var_os(key)
             .map(PathBuf::from)

@@ -110,6 +110,7 @@ dependencies = [
  "log",
  "parking_lot",
  "rand 0.8.8",
+ "raw-window-handle",
  "rayon",
  "reqwest",
  "serde",
@@ -124,6 +125,7 @@ dependencies = [
  "tower-http",
  "url",
  "windows 0.58.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5078,6 +5080,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",

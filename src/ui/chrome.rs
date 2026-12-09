@@ -1,7 +1,7 @@
 //! Native title bar and navigation matched to the current AniLib surface tokens.
 
 use gpui::{
-    App, AppContext as _, Context, Div, MouseButton, Stateful, Window, WindowControlArea, div, img,
+    App, AppContext as _, Context, Div, MouseButton, Stateful, Window, div, img,
     linear_color_stop, linear_gradient, prelude::*, px, rgb, svg,
 };
 use rand::seq::SliceRandom;
@@ -10,6 +10,10 @@ use super::{
     Content, LOGO_PATH, Palette, SettingsTab, WindowState,
     routing::{Route, Section},
 };
+
+#[cfg(any(windows, test))]
+#[path = "windows_caption.rs"]
+mod windows_caption;
 
 const TITLEBAR: f32 = 40.0;
 const RAIL: f32 = 58.0;
@@ -54,36 +58,52 @@ fn icon_button(
         .child(icon(glyph, if enabled { p.muted } else { p.dim }, 15.0))
 }
 
+#[derive(Clone, Copy)]
+enum CaptionAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
 fn window_button(
-    id: &'static str, glyph: &'static str, label: &'static str, p: Palette,
+    id: &'static str, glyph: &'static str, label: &'static str, p: Palette, action: CaptionAction,
 ) -> Stateful<Div> {
-    // GPUI permits exactly one hover style per element.
+    // Keep the controls as client hitboxes: mouse and keyboard invoke the same handler.
     let hover = if glyph == "close" { 0xe5484d } else { p.hover };
-    let area = match glyph {
-        "close" => WindowControlArea::Close,
-        "minimize" => WindowControlArea::Min,
-        _ => WindowControlArea::Max,
-    };
     div().id(id).tab_stop(true).w(px(44.0)).h_full().flex_none()
         .flex().items_center().justify_center().cursor_pointer()
         .border_1().border_color(rgb(p.chrome)).hover(move |s| s.bg(rgb(hover)))
         .focus(|s| s.border_color(rgb(p.accent))).tooltip(tooltip(label, p))
-        .when(cfg!(target_os = "windows"), |button| button.window_control_area(area))
         .child(icon(glyph, p.muted, if glyph == "maximize" { 14.0 } else { 16.0 }))
+        .on_click(move |_, window, _cx| {
+            #[cfg(windows)]
+            windows_caption::activate(window, action);
+            #[cfg(not(windows))]
+            match action {
+                CaptionAction::Minimize => window.minimize_window(),
+                CaptionAction::ToggleMaximize => {
+                    window.zoom_window();
+                    window.refresh();
+                }
+                CaptionAction::Close => _cx.quit(),
+            }
+        })
 }
 
 fn drag_area(element: Div) -> Div {
-    if cfg!(target_os = "windows") {
-        element.window_control_area(WindowControlArea::Drag)
-    } else {
-        element.on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 2 {
-                window.zoom_window();
-            } else {
-                window.start_window_move();
-            }
-        })
-    }
+    element.on_mouse_down(MouseButton::Left, |event, window, _| {
+        if event.click_count == 2 {
+            #[cfg(windows)]
+            windows_caption::activate(window, CaptionAction::ToggleMaximize);
+            #[cfg(not(windows))]
+            window.zoom_window();
+        } else if event.click_count == 1 {
+            #[cfg(windows)]
+            windows_caption::start_move(window);
+            #[cfg(not(windows))]
+            window.start_window_move();
+        }
+    })
 }
 
 /// Reserve equal left and right toolbar real estate while allowing the 600px search to shrink.
@@ -159,14 +179,14 @@ impl WindowState {
                 .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))
             .when(controls, |b| {
                 b.child(div().ml_2().h_full().flex().flex_none().items_center()
-                    .child(window_button("window-minimize", "minimize", "Свернуть", p)
-                        .when(!cfg!(target_os = "windows"), |button| button.on_click(|_, w, _| w.minimize_window())))
+                    .child(window_button("window-minimize", "minimize", "Свернуть", p,
+                        CaptionAction::Minimize))
                     .child(window_button("window-maximize",
                         if maximized { "restore" } else { "maximize" },
-                        if maximized { "Восстановить" } else { "Развернуть" }, p)
-                        .when(!cfg!(target_os = "windows"), |button| button.on_click(|_, w, _| { w.zoom_window(); w.refresh(); })))
-                    .child(window_button("window-close", "close", "Закрыть", p)
-                        .when(!cfg!(target_os = "windows"), |button| button.on_click(|_, _, cx| cx.quit()))))
+                        if maximized { "Восстановить" } else { "Развернуть" }, p,
+                        CaptionAction::ToggleMaximize))
+                    .child(window_button("window-close", "close", "Закрыть", p,
+                        CaptionAction::Close)))
             });
 
         div().relative().h(px(TITLEBAR)).flex_none().flex().items_center().gap_3().pl_3()

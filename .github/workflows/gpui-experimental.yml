@@ -35,6 +35,74 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Select-String -Quiet -Path target/anilib-native.embedded.manifest -SimpleMatch 'Microsoft.Windows.Common-Controls')) {
             throw 'ComCtl32 v6 manifest is missing'
           }
+      - name: Check Windows executable branding against the official icon
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type @'
+          using System;
+          using System.ComponentModel;
+          using System.IO;
+          using System.Runtime.InteropServices;
+
+          public static class AniLibIconCheck {
+              [DllImport("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = CharSet.Unicode, SetLastError = true)]
+              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+              [DllImport("kernel32.dll", EntryPoint = "FindResourceW", SetLastError = true)]
+              static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
+              [DllImport("kernel32.dll", SetLastError = true)]
+              static extern IntPtr LoadResource(IntPtr module, IntPtr resource);
+              [DllImport("kernel32.dll", SetLastError = true)]
+              static extern uint SizeofResource(IntPtr module, IntPtr resource);
+              [DllImport("kernel32.dll")]
+              static extern IntPtr LockResource(IntPtr resource);
+              [DllImport("kernel32.dll")]
+              static extern bool FreeLibrary(IntPtr module);
+
+              static byte[] ReadResource(IntPtr module, int type, int id) {
+                  var entry = FindResource(module, new IntPtr(id), new IntPtr(type));
+                  if (entry == IntPtr.Zero) throw new Win32Exception();
+                  var data = LockResource(LoadResource(module, entry));
+                  if (data == IntPtr.Zero) throw new Win32Exception();
+                  var bytes = new byte[SizeofResource(module, entry)];
+                  Marshal.Copy(data, bytes, 0, bytes.Length);
+                  return bytes;
+              }
+
+              public static void Verify(string exe, string ico) {
+                  var official = File.ReadAllBytes(ico);
+                  var module = LoadLibraryEx(exe, IntPtr.Zero, 0x02); // data file only
+                  if (module == IntPtr.Zero) throw new Win32Exception();
+                  try {
+                      var group = ReadResource(module, 14, 1); // GPUI RT_GROUP_ICON ID
+                      int count = BitConverter.ToUInt16(official, 4);
+                      if (group.Length != 6 + count * 14 || BitConverter.ToUInt16(group, 4) != count)
+                          throw new InvalidDataException("Windows icon group is incomplete");
+                      for (int i = 0; i < count; i++) {
+                          int source = 6 + i * 16;
+                          int groupEntry = 6 + i * 14;
+                          if (!official.AsSpan(source, 12).SequenceEqual(group.AsSpan(groupEntry, 12)))
+                              throw new InvalidDataException("Windows icon size/format differs from official ICO");
+                          int id = BitConverter.ToUInt16(group, groupEntry + 12);
+                          int length = BitConverter.ToInt32(official, source + 8);
+                          int offset = BitConverter.ToInt32(official, source + 12);
+                          if (!official.AsSpan(offset, length).SequenceEqual(ReadResource(module, 3, id)))
+                              throw new InvalidDataException("Windows icon bytes differ from official ICO");
+                      }
+                  } finally { FreeLibrary(module); }
+              }
+          }
+          '@
+          [AniLibIconCheck]::Verify((Resolve-Path target/debug/anilib-native.exe).Path, (Resolve-Path assets/anilib.ico).Path)
+      - name: Drag, maximize, restore, minimize and close a real Windows window
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'AniLibCaptionSmokeData'
+          $prefs = Join-Path $env:LOCALAPPDATA 'AniLibNative'
+          New-Item -ItemType Directory -Force $prefs | Out-Null
+          '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
+          ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
       - name: Check built-in translation service
         if: runner.os == 'Linux'
         run: cargo check --locked --no-default-features --features offline-ai
