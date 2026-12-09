@@ -68,6 +68,18 @@ jobs:
           import -display "$DISPLAY" -window "$win" -strip capture/onboarding.png
           [[ "$(identify -format '%w %h' capture/onboarding.png)" == '1360 860' ]]
           [[ "$(identify -format '%k' capture/onboarding.png)" -gt 300 ]]
+          # Resize is fixed above; select the same live views used in the GPUI visual comparison.
+          xdotool mousemove --window "$win" 1045 198 click 1
+          sleep 2
+          xdotool mousemove --window "$win" 30 828 click 1
+          xdotool mousemove --window "$win" 680 120
+          sleep 2
+          import -screen -window "$win" -strip capture/settings.png
+          xdotool mousemove --window "$win" 1172 20 click 1
+          xdotool mousemove --window "$win" 680 120
+          sleep 2
+          import -screen -window "$win" -strip capture/account.png
+          identify capture/{onboarding,settings,account}.png
           SCRIPT
       - uses: actions/upload-artifact@v4
         if: always()
