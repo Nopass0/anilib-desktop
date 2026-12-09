@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 411f5d421ef9c03483441a35a474bf8a9bac7945
+          ref: d05161e9619cf31c1396d34d2e63274f455c3c1f
           persist-credentials: false
       - name: Assert exact experimental source
-        run: test "$(git rev-parse HEAD^{tree})" = 8de14d631b520e41905cf2a8c5229b8426fa0b15
+        run: test "$(git rev-parse HEAD^{tree})" = 6da5aae3c05e5d8ced0f440bacd0486e6f35f3f9
       - name: Install a virtual X11 display and software Vulkan
         run: |
           sudo apt-get update
@@ -70,7 +70,7 @@ jobs:
           identify captures/anilib-gpui.png
           [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]
           read -r width height < <(identify -format '%w %h\n' captures/anilib-gpui.png)
-          xdotool mousemove --window "$wid" 45 "$((height-36))" click 1
+          xdotool mousemove --window "$wid" 50 "$((height-36))" click 1
           xdotool mousemove --window "$wid" "$((width/2))" 100
           sleep 2
           import -screen -window "$wid" -strip captures/anilib-gpui-settings.png
