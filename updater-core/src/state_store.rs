@@ -1,0 +1,526 @@
+//! Inactive-slot journal prototype. No installer, child execution, or app files
+//! are touched. The host must provision an isolated, access-controlled root.
+
+use std::{
+    fmt::Write as _,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use ring::rand::{SecureRandom, SystemRandom};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+
+use super::{Channel, Error as PlanError, InstallState, MAX_MANIFEST, Phase, VerifiedPayload};
+
+const STATE: &str = "rollback-state.json";
+const LOCK: &str = "rollback-state.lock";
+
+/// Only these fixed names can describe an application slot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    fn dirname(self) -> &'static str {
+        match self {
+            Self::A => "slot-a",
+            Self::B => "slot-b",
+        }
+    }
+
+    fn other(self) -> Slot {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    schema: u8,
+    active_slot: Slot,
+    state: InstallState,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Locked,
+    Missing,
+    Existing,
+    Changed,
+    InvalidRecord,
+    UnsafePath,
+    SyncUncertain,
+    Plan(PlanError),
+    Io(io::Error),
+}
+
+impl From<PlanError> for Error {
+    fn from(value: PlanError) -> Self {
+        Self::Plan(value)
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+/// A durable record's intended trial target. This type never spawns a process.
+pub struct LaunchPlan {
+    pub slot: Slot,
+    pub version: Version,
+}
+
+/// Keeps an OS file lock for its lifetime. Dropping the guard releases it; the
+/// lock file itself must never be removed or replaced.
+pub struct StateStore {
+    root: PathBuf,
+    _lock: WriterLock,
+    record: Record,
+    bytes: Vec<u8>,
+    healthy: bool,
+}
+
+impl StateStore {
+    /// Open an existing store. A missing, foreign-channel, unsafe or malformed
+    /// record is an error, never an opportunity to reset anti-replay state.
+    pub fn open(root: &Path, channel: Channel) -> Result<Self, Error> {
+        let (root, lock) = open_lock(root)?;
+        let bytes = read_record(&root.join(STATE))?;
+        let record: Record = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRecord)?;
+        if record.schema != 1 || record.state.check(channel).is_err() {
+            return Err(Error::InvalidRecord);
+        }
+        Ok(Self { root, _lock: lock, record, bytes, healthy: true })
+    }
+
+    /// Bootstrap a trusted first install into an existing private directory.
+    ///
+    /// Publishes with a same-directory hard link (fail if destination exists),
+    /// not replacement; a previous record is never clobbered. Do not call this
+    /// as recovery for a missing or invalid existing installation.
+    pub fn initialize(root: &Path, channel: Channel, version: Version, sequence: u64) -> Result<Self, Error> {
+        let (root, lock) = open_lock(root)?;
+        let dest = root.join(STATE);
+        match fs::symlink_metadata(&dest) {
+            Ok(_) => return Err(Error::Existing),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let record = Record { schema: 1, active_slot: Slot::A, state: InstallState::new(channel, version, sequence)? };
+        let bytes = serde_json::to_vec(&record).map_err(|_| Error::InvalidRecord)?;
+        let sibling = write_sibling(&root, &bytes)?;
+        match fs::hard_link(&sibling.0, &dest) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Existing),
+            Err(e) => return Err(e.into()),
+        };
+        drop(sibling);
+        sync_directory(&root)?;
+        Ok(Self { root, _lock: lock, record, bytes, healthy: true })
+    }
+
+    /// The current known-good slot and its version, provided the store is healthy.
+    pub fn active(&self) -> Result<(Slot, &Version), Error> {
+        self.require_healthy()?;
+        Ok((self.record.active_slot, self.record.state.active()))
+    }
+
+    /// Resolve only a known slot name under the private root; reject a symlink,
+    /// reparse point or nondirectory if the slot already exists.
+    pub fn slot_path(&self, slot: Slot) -> Result<PathBuf, Error> {
+        self.require_healthy()?;
+        let path = self.root.join(slot.dirname());
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_dir() || unsafe_link(&meta) => Err(Error::UnsafePath),
+            Ok(_) => Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(path),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Return the allowed inactive slot before the host stages verified bytes.
+    /// An unfinished trial must be resolved first.
+    pub fn inactive(&self) -> Result<Slot, Error> {
+        self.require_healthy()?;
+        if self.record.state.trial.is_some() {
+            return Err(Error::Plan(PlanError::Busy));
+        }
+        Ok(self.record.active_slot.other())
+    }
+
+    /// Save one verified inactive trial after the host prepared that slot.
+    /// This does not assert that the host extracted or synced app files.
+    pub fn stage(&mut self, payload: VerifiedPayload) -> Result<Slot, Error> {
+        let slot = self.inactive()?;
+        self.slot_path(slot)?;
+        let state = self.record.state.stage(payload)?;
+        self.replace(state, self.record.active_slot)?;
+        Ok(slot)
+    }
+
+    /// Durably mark a one-shot trial started *before* the caller launches.
+    pub fn start_trial(&mut self) -> Result<LaunchPlan, Error> {
+        self.require_healthy()?;
+        let slot = self.record.active_slot.other();
+        self.slot_path(slot)?;
+        let (state, version) = self.record.state.start_trial()?;
+        self.replace(state, self.record.active_slot)?;
+        Ok(LaunchPlan { slot, version })
+    }
+
+    /// Select the trial slot only after the caller's process-specific health proof.
+    pub fn confirm(&mut self, version: &Version) -> Result<(), Error> {
+        self.require_healthy()?;
+        let slot = self.record.active_slot.other();
+        self.slot_path(slot)?;
+        let state = self.record.state.confirm(version)?;
+        self.replace(state, slot)
+    }
+
+    /// Recover a previously started but unconfirmed trial after restart, keeping
+    /// the active slot and newly persisted anti-replay counters.
+    pub fn recover_interrupted(&mut self) -> Result<bool, Error> {
+        self.require_healthy()?;
+        let interrupted = self.record.state.trial.as_ref().is_some_and(|t| t.phase == Phase::Started);
+        if interrupted {
+            self.rollback()?;
+        }
+        Ok(interrupted)
+    }
+
+    /// Abandon a pending trial, leaving both slots untouched.
+    pub fn rollback(&mut self) -> Result<(), Error> {
+        self.require_healthy()?;
+        if self.record.state.trial.is_none() {
+            return Ok(());
+        }
+        self.replace(self.record.state.rollback(), self.record.active_slot)
+    }
+
+    fn require_healthy(&self) -> Result<(), Error> {
+        if self.healthy { Ok(()) } else { Err(Error::SyncUncertain) }
+    }
+
+    fn replace(&mut self, state: InstallState, active_slot: Slot) -> Result<(), Error> {
+        self.require_healthy()?;
+        let record = Record { schema: 1, active_slot, state };
+        let bytes = serde_json::to_vec(&record).map_err(|_| Error::InvalidRecord)?;
+        let dest = self.root.join(STATE);
+        match read_record(&dest) {
+            Ok(current) if current == self.bytes => {}
+            Ok(_) => { self.healthy = false; return Err(Error::Changed); }
+            Err(e) => { self.healthy = false; return Err(e); }
+        }
+        let sibling = write_sibling(&self.root, &bytes)?;
+        // Both names are same-directory. Never delete the working record to
+        // retry a replacement, including when Windows sharing blocks rename.
+        fs::rename(&sibling.0, &dest)?;
+        drop(sibling);
+        // Once publication succeeds, neither an error nor an unconfirmed sync
+        // can safely be reported as "old record still authoritative."
+        self.record = record;
+        self.bytes = bytes;
+        if sync_directory(&self.root).is_err() {
+            self.healthy = false;
+            return Err(Error::SyncUncertain);
+        }
+        Ok(())
+    }
+}
+
+fn unsafe_link(meta: &Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // FILE_ATTRIBUTE_REPARSE_POINT includes junctions.
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(unix)]
+    {
+        false
+    }
+}
+
+fn private_file_options() -> OpenOptions {
+    let mut opts = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    opts
+}
+
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Release explicitly, even if a concurrent Unix fork briefly holds
+        // an inherited descriptor before exec closes its copy.
+        let _ = self.0.unlock();
+    }
+}
+
+fn open_lock(root: &Path) -> Result<(PathBuf, WriterLock), Error> {
+    let meta = fs::symlink_metadata(root)?;
+    if !meta.is_dir() || unsafe_link(&meta) {
+        return Err(Error::UnsafePath);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(Error::UnsafePath);
+        }
+    }
+    let root = root.canonicalize()?;
+    let path = root.join(LOCK);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if unsafe_link(&meta) || !meta.is_file() => return Err(Error::UnsafePath),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let lock = private_file_options().read(true).write(true).create(true).truncate(false).open(path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok((root, WriterLock(lock))),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn read_record(path: &Path) -> Result<Vec<u8>, Error> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound { Error::Missing } else { e.into() }
+    })?;
+    if unsafe_link(&meta) || !meta.is_file() {
+        return Err(Error::UnsafePath);
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX_MANIFEST as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() > MAX_MANIFEST {
+        return Err(Error::InvalidRecord);
+    }
+    Ok(bytes)
+}
+
+struct Sibling(PathBuf);
+
+impl Drop for Sibling {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn write_sibling(root: &Path, bytes: &[u8]) -> Result<Sibling, Error> {
+    let mut nonce = [0u8; 16];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| io::Error::other("state temporary name unavailable"))?;
+    let mut name = String::from(".state-");
+    for b in nonce {
+        write!(name, "{b:02x}").expect("format to String");
+    }
+    let path = root.join(name);
+    let mut file = private_file_options().write(true).create_new(true).open(&path)?;
+    let sibling = Sibling(path);
+    // Close the handle before deletion on failure, including on Windows.
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    result?;
+    Ok(sibling)
+}
+
+#[cfg(unix)]
+fn sync_directory(root: &Path) -> Result<(), Error> {
+    File::open(root)?.sync_all().map_err(|_| Error::SyncUncertain)
+}
+
+#[cfg(windows)]
+fn sync_directory(_root: &Path) -> Result<(), Error> {
+    // Rust's portable File API does not provide a Windows directory flush.
+    // Sibling bytes were synced before replacement; abrupt power loss is not
+    // covered by this prototype, even if namespace replacement succeeds.
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, ExitStatus};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut nonce = [0; 16];
+            SystemRandom::new().fill(&mut nonce).unwrap();
+            let name = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let path = std::env::temp_dir().join(format!("anilib-state-test-{name}"));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            builder.create(&path).unwrap();
+            Self(path)
+        }
+
+        fn initialize(&self) -> StateStore {
+            StateStore::initialize(&self.0, Channel::Stable, version("1.0.0"), 4).unwrap()
+        }
+
+        fn open(&self) -> StateStore {
+            StateStore::open(&self.0, Channel::Stable).unwrap()
+        }
+
+        fn child(&self, task: &str) -> ExitStatus {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "state_store::tests::journal_child"])
+                .env("ANILIB_JOURNAL_TEST_TASK", task)
+                .env("ANILIB_JOURNAL_TEST_ROOT", &self.0)
+                .output()
+                .unwrap()
+                .status
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn version(text: &str) -> Version { Version::parse(text).unwrap() }
+
+    fn payload(target: &str, sequence: u64) -> VerifiedPayload {
+        // Test the persistence layer in isolation; signature and byte checks
+        // have independent tests in the core and publisher.
+        VerifiedPayload {
+            release: super::super::VerifiedRelease {
+                channel: Channel::Stable, version: version(target), sequence,
+                url: String::new(), length: 0, sha256: [0; 32],
+            }
+        }
+    }
+
+    #[test]
+    fn journal_child() {
+        let Some(task) = std::env::var_os("ANILIB_JOURNAL_TEST_TASK") else { return };
+        let root = PathBuf::from(std::env::var_os("ANILIB_JOURNAL_TEST_ROOT").unwrap());
+        if task == "locked" {
+            assert!(matches!(StateStore::open(&root, Channel::Stable), Err(Error::Locked)));
+        } else if task == "interrupted" {
+            let mut writer = StateStore::open(&root, Channel::Stable).unwrap();
+            let launch = writer.start_trial().unwrap();
+            assert_eq!(launch.slot, Slot::B);
+            assert_eq!(launch.version, version("1.1.0"));
+            // Skip destructors; the OS must release the lock on process exit.
+            std::process::exit(73);
+        } else {
+            panic!("unknown child test task")
+        }
+    }
+
+    #[test]
+    fn exclusive_os_lock_and_process_exit_recover_the_old_slot() {
+        let f = Fixture::new();
+        let mut initial = f.initialize();
+        assert!(f.child("locked").success());
+        assert_eq!(initial.inactive().unwrap(), Slot::B);
+        let good = initial.slot_path(Slot::A).unwrap();
+        let candidate = initial.slot_path(Slot::B).unwrap();
+        fs::create_dir(&good).unwrap();
+        fs::create_dir(&candidate).unwrap();
+        fs::write(good.join("marker"), b"known-good bytes").unwrap();
+        fs::write(candidate.join("marker"), b"candidate bytes").unwrap();
+        initial.stage(payload("1.1.0", 5)).unwrap();
+        assert!(!initial.recover_interrupted().unwrap());
+        drop(initial);
+        assert_eq!(f.child("interrupted").code(), Some(73));
+        let mut recovered = f.open();
+        assert!(recovered.recover_interrupted().unwrap());
+        assert_eq!(recovered.active().unwrap(), (Slot::A, &version("1.0.0")));
+        assert_eq!(fs::read(good.join("marker")).unwrap(), b"known-good bytes");
+        assert_eq!(fs::read(candidate.join("marker")).unwrap(), b"candidate bytes");
+        assert!(matches!(recovered.stage(payload("1.1.0", 5)), Err(Error::Plan(PlanError::Replay))));
+        assert!(matches!(recovered.stage(payload("1.0.1", 6)), Err(Error::Plan(PlanError::NotAnUpgrade))));
+        drop(recovered);
+        assert!(!f.open().recover_interrupted().unwrap());
+    }
+
+    #[test]
+    fn confirmation_changes_active_slot_on_disk() {
+        let f = Fixture::new();
+        let mut a = f.initialize();
+        a.stage(payload("1.1.0", 5)).unwrap();
+        a.start_trial().unwrap();
+        assert!(matches!(a.confirm(&version("1.0.2")), Err(Error::Plan(PlanError::InvalidActivation))));
+        a.confirm(&version("1.1.0")).unwrap();
+        drop(a);
+        let mut b = f.open();
+        assert!(!b.recover_interrupted().unwrap());
+        assert_eq!(b.active().unwrap(), (Slot::B, &version("1.1.0")));
+        assert_eq!(b.inactive().unwrap(), Slot::A);
+    }
+
+    #[test]
+    fn refuses_to_initialize_or_replace_changed_or_malformed_record() {
+        let f = Fixture::new();
+        assert!(matches!(StateStore::open(&f.0, Channel::Stable), Err(Error::Missing)));
+        let mut store = f.initialize();
+        let path = f.0.join(STATE);
+        let original = fs::read(&path).unwrap();
+        drop(store);
+        assert!(matches!(StateStore::initialize(&f.0, Channel::Stable, version("1.0.0"), 4), Err(Error::Existing)));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(matches!(StateStore::open(&f.0, Channel::Experimental), Err(Error::InvalidRecord)));
+        store = f.open();
+        fs::write(&path, b"changed while locked").unwrap();
+        assert!(matches!(store.stage(payload("1.1.0", 5)), Err(Error::Changed)));
+        assert_eq!(fs::read(&path).unwrap(), b"changed while locked");
+        drop(store);
+        assert!(matches!(StateStore::open(&f.0, Channel::Stable), Err(Error::InvalidRecord)));
+        assert!(matches!(StateStore::initialize(&f.0, Channel::Stable, version("1.0.0"), 4), Err(Error::Existing)));
+        assert_eq!(fs::read(&path).unwrap(), b"changed while locked");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_share_conflict_preserves_committed_record() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let f = Fixture::new();
+        let mut store = f.initialize();
+        let path = f.0.join(STATE);
+        let original = fs::read(&path).unwrap();
+        // FILE_SHARE_READ with neither WRITE nor DELETE. Reads can still
+        // verify the committed bytes, but Windows must decline replacement.
+        let read_only_open = OpenOptions::new().read(true).share_mode(0x1).open(&path).unwrap();
+        assert!(matches!(store.stage(payload("1.1.0", 5)), Err(Error::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        drop(read_only_open);
+        assert_eq!(store.stage(payload("1.1.0", 5)).unwrap(), Slot::B);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsafe_slot_symlink_cannot_change_existing_state() {
+        let f = Fixture::new();
+        let mut store = f.initialize();
+        let path = f.0.join(STATE);
+        let original = fs::read(&path).unwrap();
+        std::os::unix::fs::symlink(".", f.0.join("slot-b")).unwrap();
+        assert!(matches!(store.stage(payload("1.1.0", 5)), Err(Error::UnsafePath)));
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}

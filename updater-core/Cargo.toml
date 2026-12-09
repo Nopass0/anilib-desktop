@@ -1,0 +1,21 @@
+[package]
+name = "anilib-updater-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+ring = "0.17"
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zeroize = { version = "1.9", optional = true }
+
+[features]
+publisher = ["dep:zeroize"]
+
+[[bin]]
+name = "anilib-release"
+path = "src/bin/release.rs"
+required-features = ["publisher"]

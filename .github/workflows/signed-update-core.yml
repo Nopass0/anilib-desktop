@@ -1,0 +1,20 @@
+name: Verify AniLib update core
+on:
+  push:
+    branches: [feat/anilib-signed-updater-core]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --all-features --manifest-path updater-core/Cargo.toml
+      - run: cargo test --locked --manifest-path updater-core/Cargo.toml

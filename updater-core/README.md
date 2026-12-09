@@ -1,0 +1,69 @@
+# AniLib updater core
+
+Reusable Rust verification and launch planning for two separate Windows products. This crate does **not** yet fetch release metadata, download installers, change files, show update prompts, or launch a process. User-facing auto-update must stay off until trusted keys, a release signer, and the platform launcher are connected and verified.
+
+## Publisher protocol (format 1)
+
+- Compile the channel, exact case-sensitive Windows installer basename, and a 32-byte Ed25519 **public** key into the relevant product. Do not derive these from a GitHub API response. A missing key returns `Disabled`.
+- Stable accepts only ordinary SemVer and tags `vX.Y.Z`. Experimental accepts only `X.Y.Z-experimental.N` (`N > 0`) and tags `gpui-vX.Y.Z-experimental.N`. Build metadata, generic prereleases and user-selected URL overrides are not accepted.
+- Fetch two files from the relevant release: bounded UTF-8 JSON and a separate raw 64-byte Ed25519 signature. Sign the exact ASCII bytes `AniLib/update-manifest/v1` followed by one NUL byte and the exact JSON bytes. Never reformat signed JSON while publishing or downloading. A signing key belongs in an approved release environment, not in this repository. Release accounts and keys should be scoped separately for the two channels.
+- Recorded installation metadata must seed the highest accepted release sequence with the installed release's sequence. Increase the publisher sequence monotonically per channel. Manual reinstallation must not silently reset a retained high-water record.
+- JSON requires precisely `schema` (1), `channel` (`stable` or `experimental`), `version`, `tag`, `sequence`, `issued_at` and `expires_at` (UTC Unix seconds, maximum 31-day lifetime), `asset_name`, `asset_url`, `asset_bytes`, `asset_sha256` (64 lowercase hex characters). Metadata can be refreshed by the publisher before expiry; expiry is a fail-closed check and is not an installer expiry.
+- Asset URL is exactly `https://github.com/Nopass0/anilib-desktop/releases/download/<tag>/<approved-name>`: alternate scheme, host, repo, path, query, or asset are unsupported. Stable and experimental should use different unversioned asset names in addition to different tags. Only the approved installer should be offered.
+- The download wrapper must use HTTPS and enforce redirect policy separately: validate every redirect, only admit known GitHub asset CDN hosts over HTTPS, disallow credentials/private destinations, cap streaming bytes at the signed size, and disallow external overrides. Even then, do not accept bytes until the complete SHA-256 and exact length are verified. The core performs no redirects or requests.
+
+## Windows launcher integration
+
+1. Call `InstallState::restore` on a protected, atomically stored launcher record after restart; use `new` only on trusted first install. A missing or corrupt record of an existing install must fail closed rather than wiping anti-replay state.
+2. Verify the detached manifest and show the available update only after validation. Preserve the ordinary running application's data and provide a cancel path. Revalidate after stale metadata/clock expiry.
+3. Download to a unique inactive private staging area, enforce the length while streaming, sync it, and call `verify_payload` on the exact candidate. Do not replace or reopen the path by untrusted name after validation. On Windows enforce user-only persistence, reject reparse points, and serialize updates with an instance lock.
+4. Prepare an immutable inactive app slot without replacing the working slot. The OS launcher, rather than the verification crate, owns unpacking/installing, restricted child execution, atomic Windows state replacement, retry/timeout, and filesystem durability. A normal replacement-mode NSIS install by itself is **not** this A/B path.
+5. Serialize and durably store the result of `stage`. On the launch supervisor's next attempt, persist `start_trial` before spawning the trial. Only after an application-specific startup handshake tied to that process/launch attempt and version should the supervisor persist `confirm`. A missing handshake, failed child, or interrupted launch restores the known-good app via `rollback`. Never migrate the previous version's shared user data in place before confirmation. Both the highest sequence and highest accepted version survive rollback so a failed release doesn't repeatedly launch.
+6. Deliver the updater only after signer, metadata, Windows install/restart/locked file paths and restart-after-failure have passed real end-to-end tests.
+
+The signed manifest is separate from Authenticode: it protects update validation inside the product but does not remove SmartScreen warnings from an unsigned installer.
+
+## Tests
+
+```sh
+cargo test --locked --manifest-path updater-core/Cargo.toml
+```
+
+Tests use synthetic byte fixtures, a disposable signature key, and modeled persisted state. They exercise wrong signer and tampering, cross-channel and URL rejection, replay/downgrade, expiry, size/hash mismatch, and rollback after a recorded failed trial. No real release keys or accounts are used.
+
+## Offline publisher and release validation
+
+The optional `anilib-release` tool does not create keys, contact GitHub, or upload assets. Build it with `cargo build --locked --release --features publisher --bin anilib-release` in this directory. The installer producer must supply the exact public asset basenames:
+
+| Product | Tag | Windows asset |
+|---|---|---|
+| Stable desktop | `vX.Y.Z` | `AniLib-Setup.exe` |
+| GPUI experimental | `gpui-vX.Y.Z-experimental.N` | `AniLib-GPUI-Nightly-Setup.exe` |
+
+The signer requires the corresponding existing Ed25519 PKCS#8 **DER** private key in protected local storage, specified by setting `ANILIB_UPDATE_SIGNING_KEY_FILE` to its path. Do not export key bytes in the environment variable, put them in shell history, pass them via CLI args, store them in the checkout, or make them available to PR workflows. If necessary, convert an existing approved key to DER using your organization's controlled signing host and existing key management process; this tool cannot use an HSM directly. Use a separate key for each channel. Store each raw 32-byte public key as one 64-character lowercase hex line and distribute it through the trusted client build configuration; do not fetch trust roots from unsigned release metadata. If exporting a public key from tooling that emits DER SubjectPublicKeyInfo, confirm the algorithm is RFC 8410 Ed25519 (OID `1.3.101.112`) and extract the actual 32-byte BIT STRING value, not the whole DER or a fingerprint.
+
+```text
+anilib-release sign stable 1.3.0 14 ISSUED_UTC EXPIRES_UTC path/to/AniLib-Setup.exe stable-public.hex new-output-dir
+anilib-release verify stable 1.2.0 13 CURRENT_UTC path/to/AniLib-Setup.exe stable-public.hex new-output-dir/update-v1.json new-output-dir/update-v1.sig
+```
+
+Use UTC epoch seconds and the retained installed release's sequence, not metadata provided by a remote download. Start with the final installer bytes **after** installer signing or packaging changes; sign output is reproducible for identical installer, exact operator timestamps, sequence, version, and signing key. Successful output is a new directory containing `update-v1.json` and raw 64-byte `update-v1.sig`. The tool never overwrites an existing output or file. Validate both files and the exact installer before uploading all three to the corresponding release; discard incomplete output after any failure. Verification needs neither the private key nor the signing-key environment variable. Never upload PKCS#8, build secret files, or test fixture keys.
+
+### Key rotation
+
+There is deliberately no trust-on-first-use or automatic key replacement in format 1. Distribute a newer manually installed client that embeds the new key through an independently authenticated operator channel, or implement an audited keyset rollover protocol first. Roll to a higher version and sequence for the same release channel. Confirm the new client verifies a test publication and that the old client rejects the new signer. For intentional non-emergency rollout, the old key can authenticate a genuine transition release containing the replacement client before it is retired, but an old compromised key cannot be used to establish replacement trust. Remove a suspected key from use immediately, disable update policy as appropriate, and communicate independently verified manual install guidance; old binaries with that key remain at risk until replaced.
+
+### Windows launcher scope
+
+The [Tauri updater](https://v2.tauri.app/plugin/updater/) supports signed MSI/NSIS artifacts but does not provide this crate's requested app-specific trial startup/automatic A/B rollback; its [Windows implementation](https://github.com/tauri-apps/plugins-workspace/blob/v2/plugins/updater/src/updater.rs) invokes the installer. [Microsoft MSIX App Installer](https://learn.microsoft.com/en-us/windows/msix/app-installer/update-settings) can manage packages, activation-time update checks, and developer-enabled downgrades, but its documented options are not an app-specific health handshake. Neither is a drop-in restricted A/B launcher. Keep the staged-slot and recovery policy separate and validate it on Windows rather than treating installer exit success as application health.
+
+### Persisted A/B record prototype
+
+`state_store::StateStore` is a prototype on Unix and Windows with Rust 1.89 or newer. The host must create a private, per-product directory first; the Unix prototype rejects group/other permissions, and **Windows ACL creation and verification are not provided**. Provision an owner-only ACL before calling the store. Do not use a shared/network/attacker-writable directory, or place the root under untrusted path ancestors. Metadata symlink/reparse checks are defense-in-depth, not a defense against malicious concurrent renames by someone with write access. The only slot names are `slot-a` and `slot-b`; a version or manifest cannot select a filesystem path.
+
+- Keep the cooperative single-writer OS lock for all transitions. Do not remove or replace its standalone `rollback-state.lock`. A contender fails closed without trying to break it.
+- Run `initialize` only for a real fresh install. It publishes a synced complete sibling using an exclusive hard-link name, so an existing record, including a corrupt one, is never truncated. The directory must support hard links. `open` never repairs or recreates a missing, malformed or foreign-channel record.
+- Write replacements to an exclusive same-directory temporary file, flush its bytes, close it, and use same-directory namespace replacement. Never delete the committed record to retry a failed replace. On Unix the parent directory is also synced; a post-replace sync error marks the session unusable and requires reopening it. On Windows only the sibling file itself is synced in this prototype, **not the parent directory**; abrupt power loss, antivirus/sharing effects, rename behavior on the supported filesystem, and permissions still need native validation and policy. No power-loss guarantee or enabled installer is claimed.
+- After staging, persist `start_trial` before launch. A fresh process calls `recover_interrupted` before retrying; this preserves the previous slot and rejection of the failed release. A trusted launcher may call `confirm` only with its own successful health proof. The prototype never creates, deletes or executes an application file. Restrict use to a controller process; do not expose these operations to remote calls or untrusted IPC.
+
+Linux process tests simulate unclean exit by starting a child, persisting `Started`, skipping destructors via process exit, and reopening from the parent. They prove release of the OS lock, retention of both installed markers, old-slot selection, anti-replay survival, successful state replacement, and refusal to clobber an existing malformed record. A Windows-only sharing-conflict test is included for the native test matrix but was not run in the development environment.
