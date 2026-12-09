@@ -1,7 +1,7 @@
 //! Native page views. Unsupported product sections are explicitly labeled.
 
 use anilib_native::catalog;
-use gpui::{AnyElement, Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
+use gpui::{Animation, AnimationExt as _, AnyElement, Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use super::{
     Content, Palette, SettingsTab, WindowState,
@@ -80,7 +80,16 @@ impl WindowState {
             .child(div().flex().items_center().justify_between().gap_2().text_sm()
                 .text_color(rgb(swatch.text)).font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(div().min_w_0().truncate().child(theme.name))
-                .child(div().size(px(8.0)).flex_none().rounded_full().bg(rgb(swatch.accent))))
+                .child({
+                    let dot = div().size(px(8.0)).flex_none().rounded_full().bg(rgb(swatch.accent));
+                    if active && !self.reduce_motion {
+                        dot.with_animation("theme-selected",
+                            Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_in_out),
+                            |element, progress| element.opacity(0.45 + 0.55 * progress)).into_any_element()
+                    } else {
+                        dot.into_any_element()
+                    }
+                }))
             .child(div().truncate().text_xs().text_color(rgb(swatch.muted)).child(theme.description))
             .on_click(cx.listener(move |s, _, _, cx| s.select_theme(theme, cx)))
     }
@@ -121,6 +130,10 @@ impl WindowState {
                 .child(format!("Оформление ({} тем)", themes::all().len())))
             .child(div().flex().items_center().gap_2().flex_wrap()
                 .child(self.theme_search(window, cx))
+                .child(text_button("reduced-motion", if self.reduce_motion {
+                    "Уменьшить движение: вкл."
+                } else { "Уменьшить движение: выкл." }, p)
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_reduce_motion(cx))))
                 .when(!filter.is_empty(), |d| d.child(text_button("clear-theme-filter", "Сбросить", p)
                     .on_click(cx.listener(|s, _, _, cx| { s.theme_search.clear(); cx.notify(); })))))
             .child(div().flex().flex_wrap().gap(px(14.0))
@@ -130,9 +143,9 @@ impl WindowState {
                 .child(if !self.preferences.available() {
                     "Папка настроек недоступна: выбор действует до закрытия приложения."
                 } else if self.theme_write_failed {
-                    "Не удалось сохранить выбор. Тема применена до закрытия приложения; нажмите карточку ещё раз, чтобы повторить."
+                    "Не удалось сохранить выбор. Изменение действует в этой сессии; повторите выбор, чтобы сохранить."
                 } else {
-                    "Выбор применяется сразу и сохраняется в GPUI. Анимированные эффекты пока не перенесены."
+                    "Оформление и настройка движения применяются сразу и сохраняются в GPUI."
                 }));
         let body = match self.settings_tab {
             SettingsTab::Appearance => appearance(),

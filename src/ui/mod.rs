@@ -1,5 +1,6 @@
 //! Native shell, page data loading and focused keyboard dispatch.
 
+mod ambient;
 mod chrome;
 mod catalog_filters;
 mod icons;
@@ -20,13 +21,14 @@ use anilib_native::{
     error::{AppError, AppResult},
 };
 use gpui::{
-    AnyView, App, AppContext as _, AssetSource, Bounds, Context, FocusHandle, KeyDownEvent, Render,
-    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, linear_color_stop, linear_gradient, prelude::*, px,
+    Animation, AnimationExt as _, AnyView, App, AppContext as _, AssetSource, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Render,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px,
     rgb, size,
 };
 use routing::{History, Route, Section};
 use prefs::Preferences;
 use themes::{Palette, Theme};
+use ambient::{AmbientLayer, Scene};
 
 pub const LOGO_PATH: &str = "anilib.png";
 const LOGO: &[u8] = include_bytes!("../../assets/anilib.png");
@@ -83,6 +85,8 @@ pub(crate) struct WindowState {
     history: History,
     search: String,
     theme: &'static Theme,
+    reduce_motion: bool,
+    ambient: Entity<AmbientLayer>,
     theme_search: String,
     theme_search_focus: FocusHandle,
     preferences: Preferences,
@@ -129,7 +133,7 @@ pub(crate) fn open(
     let (width, height) = fit_window_size(display);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let preferences = Preferences::for_current_user();
-    let theme = preferences.load();
+    let appearance = preferences.load();
     let account = account_factory.map(|factory| factory(cx, &api, &runtime));
     if let Err(error) = cx.open_window(
         WindowOptions {
@@ -145,7 +149,8 @@ pub(crate) fn open(
             ..Default::default()
         },
         move |window, cx| {
-            cx.new(|cx| {
+            let background = cx.new(|cx| AmbientLayer::new(appearance.theme, appearance.reduce_motion, window, cx));
+            let shell = cx.new(|cx| {
                 let page_focus = cx.focus_handle();
                 page_focus.focus(window);
                 let mut state = WindowState {
@@ -153,7 +158,9 @@ pub(crate) fn open(
                     search_focus: cx.focus_handle().tab_stop(true),
                     history: History::default(),
                     search: String::new(),
-                    theme,
+                    theme: appearance.theme,
+                    reduce_motion: appearance.reduce_motion,
+                    ambient: background.clone(),
                     theme_search: String::new(),
                     theme_search_focus: cx.focus_handle().tab_stop(true),
                     preferences,
@@ -167,7 +174,8 @@ pub(crate) fn open(
                 };
                 state.load_route(cx);
                 state
-            })
+            });
+            cx.new(|_| Scene { background, shell })
         },
     ) {
         eprintln!("Could not open AniLib: {error}");
@@ -185,13 +193,24 @@ impl WindowState {
     fn select_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
         if self.theme.id == theme.id && !self.theme_write_failed { return; }
         self.theme = theme;
+        self.apply_appearance(cx);
+    }
+
+    fn toggle_reduce_motion(&mut self, cx: &mut Context<Self>) {
+        self.reduce_motion = !self.reduce_motion;
+        self.apply_appearance(cx);
+    }
+
+    fn apply_appearance(&mut self, cx: &mut Context<Self>) {
+        let (theme, reduce_motion) = (self.theme, self.reduce_motion);
+        self.ambient.update(cx, |layer, cx| layer.configure(theme, reduce_motion, cx));
         self.theme_write_failed = false;
         cx.notify();
 
         if !self.preferences.available() { return; }
         let preferences = self.preferences.clone();
         let ticket = preferences.new_write();
-        let worker = self.runtime.spawn_blocking(move || preferences.save_if_current(ticket, theme));
+        let worker = self.runtime.spawn_blocking(move || preferences.save_if_current(ticket, theme, reduce_motion));
         cx.spawn(async move |weak, cx| {
             let failed = !matches!(worker.await, Ok(Ok(())));
             let _ = weak.update(cx, |state, cx| {
@@ -425,16 +444,22 @@ impl WindowState {
 impl Render for WindowState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
+        let page = self.page(window, cx);
+        let page = if !self.reduce_motion && window.is_window_active() {
+            page.with_animation(("page-arrival", self.generation as usize),
+                Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_in_out),
+                |view, progress| view.opacity(0.86 + 0.14 * progress)).into_any_element()
+        } else {
+            page.into_any_element()
+        };
         div().size_full().flex().flex_col()
-            .bg(linear_gradient(156.0,
-                linear_color_stop(rgb(p.background), 0.0),
-                linear_color_stop(rgb(p.chrome), 1.0)))
             .text_color(rgb(p.text)).text_size(px(14.0))
+            .font_family(crate::native_fonts::family(cx))
             .track_focus(&self.page_focus)
             .on_key_down(cx.listener(Self::keyboard))
             .child(self.titlebar(window, cx))
             .child(div().flex().flex_1().min_h_0()
                 .child(self.rail(cx))
-                .child(self.page(window, cx)))
+                .child(page))
     }
 }

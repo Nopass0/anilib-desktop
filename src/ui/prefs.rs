@@ -18,6 +18,13 @@ const MAX_BYTES: u64 = 16 * 1024;
 struct DiskPreferences {
     version: u8,
     theme: String,
+    #[serde(default)]
+    reduce_motion: bool,
+}
+
+pub(super) struct SavedAppearance {
+    pub theme: &'static Theme,
+    pub reduce_motion: bool,
 }
 
 /// Use the native application's own config root, never a stable AniLib settings file.
@@ -53,7 +60,7 @@ impl Preferences {
     pub fn available(&self) -> bool { self.path.is_some() }
 
     /// Invalid, missing and unrecognised versions fall back without rewriting the file.
-    pub fn load(&self) -> &'static Theme {
+    pub fn load(&self) -> SavedAppearance {
         let stored = || -> Option<DiskPreferences> {
             let path = self.path.as_ref()?;
             let mut bytes = Vec::new();
@@ -62,7 +69,11 @@ impl Preferences {
             let prefs: DiskPreferences = serde_json::from_slice(&bytes).ok()?;
             (prefs.version == SCHEMA).then_some(prefs)
         };
-        stored().and_then(|prefs| themes::by_id(&prefs.theme)).unwrap_or_else(themes::default)
+        let value = stored();
+        SavedAppearance {
+            theme: value.as_ref().and_then(|prefs| themes::by_id(&prefs.theme)).unwrap_or_else(themes::default),
+            reduce_motion: value.is_some_and(|prefs| prefs.reduce_motion),
+        }
     }
 
     /// Give each requested write a monotonically increasing ticket before it enters the worker.
@@ -71,11 +82,11 @@ impl Preferences {
     pub fn is_current(&self, ticket: u64) -> bool { self.latest.load(Ordering::Acquire) == ticket }
 
     /// Run on a blocking worker. Multiple queued writes cannot commit out of order.
-    pub fn save_if_current(&self, ticket: u64, theme: &'static Theme) -> io::Result<()> {
+    pub fn save_if_current(&self, ticket: u64, theme: &'static Theme, reduce_motion: bool) -> io::Result<()> {
         let Some(path) = &self.path else { return Ok(()); };
         let _guard = self.lock.lock().map_err(|_| io::Error::other("preferences lock poisoned"))?;
         if !self.is_current(ticket) { return Ok(()); }
-        let saved = DiskPreferences { version: SCHEMA, theme: theme.id.to_owned() };
+        let saved = DiskPreferences { version: SCHEMA, theme: theme.id.to_owned(), reduce_motion };
         atomic_write(path, &serde_json::to_vec(&saved)?)
     }
 }
@@ -106,11 +117,26 @@ mod tests {
         fs::write(&stable_file, b"{\"theme\":\"warm\"}").unwrap();
 
         let prefs = Preferences::new(Some(native.clone()));
-        assert_eq!(prefs.load().id, "dark");
-        prefs.save_if_current(prefs.new_write(), themes::by_id("kyoto").unwrap()).unwrap();
-        prefs.save_if_current(prefs.new_write(), themes::by_id("sakura").unwrap()).unwrap();
-        assert_eq!(Preferences::new(Some(native)).load().id, "sakura");
+        assert_eq!(prefs.load().theme.id, "dark");
+        prefs.save_if_current(prefs.new_write(), themes::by_id("kyoto").unwrap(), false).unwrap();
+        prefs.save_if_current(prefs.new_write(), themes::by_id("sakura").unwrap(), false).unwrap();
+        assert_eq!(Preferences::new(Some(native)).load().theme.id, "sakura");
         assert_eq!(fs::read(stable_file).unwrap(), b"{\"theme\":\"warm\"}");
+    }
+
+    #[test]
+    fn older_theme_files_default_to_full_motion_then_preserve_new_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preferences.json");
+        fs::write(&file, br#"{"version":1,"theme":"kyoto"}"#).unwrap();
+        let prefs = Preferences::new(Some(file.clone()));
+        let old = prefs.load();
+        assert_eq!(old.theme.id, "kyoto");
+        assert!(!old.reduce_motion);
+        prefs.save_if_current(prefs.new_write(), old.theme, true).unwrap();
+        let new = Preferences::new(Some(file)).load();
+        assert_eq!(new.theme.id, "kyoto");
+        assert!(new.reduce_motion);
     }
 
     #[test]
@@ -125,7 +151,7 @@ mod tests {
             vec![b'x'; MAX_BYTES as usize + 1],
         ] {
             fs::write(&file, &data).unwrap();
-            assert_eq!(prefs.load().id, "dark");
+            assert_eq!(prefs.load().theme.id, "dark");
             assert_eq!(fs::read(&file).unwrap(), data);
         }
     }
@@ -137,9 +163,11 @@ mod tests {
         let prefs = Preferences::new(Some(path.clone()));
         let first = prefs.new_write();
         let last = prefs.new_write();
-        prefs.save_if_current(last, themes::by_id("oled").unwrap()).unwrap();
-        prefs.save_if_current(first, themes::by_id("forest").unwrap()).unwrap();
-        assert_eq!(Preferences::new(Some(path)).load().id, "oled");
+        prefs.save_if_current(last, themes::by_id("oled").unwrap(), true).unwrap();
+        prefs.save_if_current(first, themes::by_id("forest").unwrap(), false).unwrap();
+        let restored = Preferences::new(Some(path)).load();
+        assert_eq!(restored.theme.id, "oled");
+        assert!(restored.reduce_motion);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

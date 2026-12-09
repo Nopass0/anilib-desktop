@@ -1,6 +1,6 @@
 //! Native surface tokens, derived from the original desktop palette registry.
 
-use super::theme_presets::THEMES;
+use super::{ambient::MotionKind, theme_presets::THEMES};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Theme {
@@ -12,6 +12,7 @@ pub(super) struct Theme {
     pub text: [u32; 3],
     pub accent: [u32; 3],
     pub ambient: [u32; 3],
+    pub motion: MotionKind,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +85,7 @@ mod tests {
         assert_eq!(ids.len(), all().len());
         assert_eq!(by_id("midnight").unwrap().accent[0], 0x5ec8ff);
         assert_eq!(by_id("oled").unwrap().bg, 0);
+        assert_eq!(by_id("tokyo_rain").unwrap().motion, MotionKind::Rain);
         assert!(by_id("not-a-theme").is_none());
     }
 

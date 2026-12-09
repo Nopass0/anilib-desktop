@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use anilib_native::{catalog, net::ApiConfig};
 use gpui::{App, AppContext as _, Application};
 
+mod native_fonts;
 mod signin;
 mod ui;
 
@@ -35,6 +36,7 @@ fn main() {
     })();
     match setup {
         Ok((runtime, api)) => Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
+            native_fonts::register(cx);
             ui::open(cx, runtime, api, Some(|cx, api, runtime| {
                 cx.new(|_| signin::SignIn::new(api.clone(), runtime.clone())).into()
             }));
