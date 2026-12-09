@@ -10,6 +10,7 @@ mod routing;
 mod prefs;
 mod theme_presets;
 mod themes;
+mod title_page;
 
 use std::{
     borrow::Cow,

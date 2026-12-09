@@ -43,7 +43,7 @@ impl WindowState {
                 Route::Static(Section::Downloads) => self.downloads_page(cx),
                 Route::Static(Section::Account) => self.render_account(cx),
                 Route::Static(section) => self.unavailable(*section),
-                Route::Details(_) => self.details(cx),
+                Route::Details(_) => self.title_page(window, cx),
                 Route::Catalog(request) => self.catalog_page(request, window, cx),
                 Route::Feed { section, page, query } => self.feed(*section, *page, query, cx),
             }))
@@ -201,43 +201,22 @@ impl WindowState {
         if let Content::Feed(page) = &self.content {
             if let Some(title) = page.items.first() {
                 let title = Box::new(title.clone());
+                let keyboard_title = title.clone();
                 frame = frame
                     .child(div().mb_1().text_xs().text_color(rgb(p.accent)).child("ПОСЛЕДНИЕ ОБНОВЛЕНИЯ"))
                     .child(div().mb_3().max_w(px(780.0)).text_size(px(30.0))
                         .font_weight(gpui::FontWeight::BOLD).child(catalog::localized(&title).to_owned()))
                     .child(div().child(text_button("latest-feature", "Подробнее", p)
-                        .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::Details(title.clone()), w, cx)))));
+                        .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::Details(title.clone()), w, cx)))
+                        .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, w, cx| {
+                            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                s.navigate(Route::Details(keyboard_title.clone()), w, cx);
+                            }
+                        }))));
             }
         }
         frame
-    }
-
-    fn details(&self, cx: &Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let top = div().mb_3().child(text_button("details-back", "← Назад", p)
-            .on_click(cx.listener(|s, _, w, cx| s.history_go(false, w, cx))));
-        let body = match &self.content {
-            Content::Title(title) => {
-                let description = if title.detail.description.trim().is_empty() {
-                    "Описание отсутствует.".to_owned()
-                } else {
-                    title.detail.description.clone()
-                };
-                let episodes = match &title.episodes {
-                    Ok(rows) if !rows.is_empty() => rows.iter().map(|e| format!("Эпизод {}", e.number)).collect(),
-                    Ok(_) => vec!["Нет доступных эпизодов.".into()],
-                    Err(_) => vec!["Не удалось загрузить список эпизодов.".into()],
-                };
-                panel(p)
-                    .child(div().text_2xl().font_weight(gpui::FontWeight::BOLD)
-                        .child(catalog::localized(&title.detail.base).to_owned()))
-                    .child(div().text_sm().text_color(rgb(p.muted)).child(description))
-                    .child(div().mt_1().font_weight(gpui::FontWeight::SEMIBOLD).child("Эпизоды · метаданные"))
-                    .children(episodes.into_iter().map(|line| div().text_sm().child(line)))
-            }
-            _ => self.message_for_content(cx),
-        };
-        div().child(top).child(body).into_any_element()
     }
 
     pub(super) fn feed(&self, section: Section, page: u32, query: &str, cx: &Context<Self>) -> AnyElement {
@@ -258,6 +237,7 @@ impl WindowState {
             Content::Feed(data) => {
                 let grid = div().flex().flex_wrap().gap_3().children(data.items.iter().enumerate().map(|(i, entry)| {
                     let title = Box::new(entry.clone());
+                    let keyboard_title = title.clone();
                     let name = catalog::localized(entry).to_owned();
                     let year = entry.release_date_string.clone().unwrap_or_default();
                     div().id(("anime-card", i)).tab_stop(true)
@@ -269,6 +249,12 @@ impl WindowState {
                         .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
                         .child(div().text_xs().truncate().text_color(rgb(p.muted)).child(entry.name.clone()))
                         .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::Details(title.clone()), w, cx)))
+                        .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, w, cx| {
+                            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                s.navigate(Route::Details(keyboard_title.clone()), w, cx);
+                            }
+                        }))
                 }));
                 div().child(grid).child(div().mt_4().flex().gap_3().items_center().justify_center()
                     .when(page > 1, |d| d.child(text_button("page-prev", "← Предыдущая", p)
@@ -283,7 +269,7 @@ impl WindowState {
         div().child(header).child(body).into_any_element()
     }
 
-    fn message_for_content(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn message_for_content(&self, cx: &Context<Self>) -> Div {
         let p = self.palette();
         match &self.content {
             Content::Error(text) => message(text, "Запрос можно повторить.", p)
