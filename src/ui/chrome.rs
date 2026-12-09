@@ -1,15 +1,18 @@
-//! Title bar and left navigation rail built from native GPUI elements.
+//! Native title bar and navigation matched to the current AniLib surface tokens.
 
 use gpui::{
     App, AppContext as _, Context, Div, MouseButton, Stateful, Window, WindowControlArea, div, img,
-    prelude::*, px, rgb, svg,
+    linear_color_stop, linear_gradient, prelude::*, px, rgb, svg,
 };
+use rand::seq::SliceRandom;
 
 use super::{
-    Appearance, LOGO_PATH, Palette, WindowState,
+    Appearance, Content, LOGO_PATH, Palette, SettingsTab, WindowState,
     routing::{Route, Section},
 };
 
+const TITLEBAR: f32 = 40.0;
+const RAIL: f32 = 58.0;
 const NAV: &[(Section, &str)] = &[
     (Section::Latest, "home"), (Section::Catalog, "catalog"), (Section::Lists, "lists"),
     (Section::Stats, "stats"), (Section::Moments, "moments"), (Section::Clips, "clips"),
@@ -30,27 +33,37 @@ fn tooltip(label: &'static str, palette: Palette) -> impl Fn(&mut Window, &mut A
 }
 
 pub(super) fn text_button(id: &'static str, label: &'static str, p: Palette) -> Stateful<Div> {
-    div().id(id).tab_stop(true).cursor_pointer().px_3().py_2().rounded_md().text_sm()
-        .text_color(rgb(p.text)).bg(rgb(p.panel)).border_1().border_color(rgb(p.border))
-        .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.border_color(rgb(p.accent)))
-        .child(label)
+    div().id(id).tab_stop(true).cursor_pointer().px_3().h(px(30.0)).rounded(px(8.0))
+        .flex().items_center().justify_center().text_sm()
+        .text_color(rgb(p.text)).bg(rgb(p.control)).border_1().border_color(rgb(p.border))
+        .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.border_color(rgb(p.accent))).child(label)
 }
 
-fn icon(name: &'static str, color: u32, width: f32) -> gpui::Svg {
+pub(super) fn icon(name: &'static str, color: u32, width: f32) -> gpui::Svg {
     svg().path(name).size(px(width)).text_color(rgb(color)).flex_none()
 }
 
 fn icon_button(
     id: &'static str, glyph: &'static str, label: &'static str, p: Palette, enabled: bool,
 ) -> Stateful<Div> {
-    div().id(id).tab_stop(enabled)
-        .size(px(32.0)).flex_none().flex().items_center().justify_center()
-        .rounded_md().border_1().border_color(rgb(p.chrome))
-        .when(enabled, |button| button.cursor_pointer()
-            .hover(|s| s.bg(rgb(if id == "window-close" { 0xb63246 } else { p.hover })))
-            .focus(|s| s.border_color(rgb(p.accent)))
-            .tooltip(tooltip(label, p)))
-        .child(icon(glyph, if enabled { p.text } else { 0x66666c }, 16.0))
+    div().id(id).tab_stop(enabled).size(px(26.0)).flex_none()
+        .flex().items_center().justify_center().rounded(px(7.0))
+        .border_1().border_color(rgb(p.chrome))
+        .when(enabled, |button| button.cursor_pointer().hover(|s| s.bg(rgb(p.control)))
+            .focus(|s| s.border_color(rgb(p.accent))).tooltip(tooltip(label, p)))
+        .child(icon(glyph, if enabled { p.muted } else { p.dim }, 15.0))
+}
+
+fn window_button(
+    id: &'static str, glyph: &'static str, label: &'static str, p: Palette,
+) -> Stateful<Div> {
+    // GPUI permits exactly one hover style per element.
+    let hover = if glyph == "close" { 0xe5484d } else { p.hover };
+    div().id(id).tab_stop(true).w(px(44.0)).h_full().flex_none()
+        .flex().items_center().justify_center().cursor_pointer()
+        .border_1().border_color(rgb(p.chrome)).hover(move |s| s.bg(rgb(hover)))
+        .focus(|s| s.border_color(rgb(p.accent))).tooltip(tooltip(label, p))
+        .child(icon(glyph, p.muted, if glyph == "maximize" { 14.0 } else { 16.0 }))
 }
 
 fn drag_area(element: Div) -> Div {
@@ -67,6 +80,12 @@ fn drag_area(element: Div) -> Div {
     }
 }
 
+/// Reserve equal left and right toolbar real estate while allowing the 600px search to shrink.
+fn search_width(viewport: f32, controls: bool) -> f32 {
+    let wings = if controls { 650.0 } else { 380.0 };
+    (viewport - wings).clamp(100.0, 600.0)
+}
+
 impl WindowState {
     pub(super) fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.palette();
@@ -75,10 +94,13 @@ impl WindowState {
         let search_empty = self.search.is_empty();
         let back = self.history.can_back();
         let forward = self.history.can_forward();
+        let controls = !cfg!(target_os = "macos");
+        let can_pick = matches!(&self.content, Content::Feed(feed) if !feed.items.is_empty());
 
-        let brand = drag_area(div().h_full().flex().items_center().gap_2().flex_none()
-            .child(img(gpui::ImageSource::Resource(gpui::Resource::Embedded(LOGO_PATH.into()))).size(px(24.0)).flex_none())
-            .child(div().flex().text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
+        let brand = drag_area(div().h_full().flex().items_center().gap(px(10.0)).mr(px(10.0)).flex_none()
+            .child(img(gpui::ImageSource::Resource(gpui::Resource::Embedded(LOGO_PATH.into())))
+                .size(px(20.0)).flex_none())
+            .child(div().flex().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD)
                 .child("Ani").child(div().text_color(rgb(p.accent)).child("Lib"))));
 
         let search = div().id("native-search").tab_stop(true).track_focus(&self.search_focus)
@@ -87,69 +109,108 @@ impl WindowState {
                 state.search_focus.focus(window);
                 cx.notify();
             }))
-            .h(px(30.0)).flex_1().min_w(px(100.0)).max_w(px(420.0))
-            .flex().items_center().overflow_hidden().gap_2().px_2()
-            .rounded_md().bg(rgb(p.background)).border_1()
+            .w(px(search_width(window.viewport_size().width.into(), controls))).h(px(28.0))
+            .flex_none().flex().items_center().overflow_hidden().gap_2().pl(px(10.0)).pr(px(6.0))
+            .rounded(px(8.0)).bg(rgb(p.control)).border_1().hover(|s| s.bg(rgb(p.hover)))
             .border_color(rgb(if search_focused { p.accent } else { p.border }))
             .cursor(gpui::CursorStyle::IBeam)
-            .child(icon("search", p.muted, 15.0))
-            .child(div().min_w_0().flex_1().truncate().text_sm()
-                .text_color(rgb(if search_empty { p.muted } else { p.text }))
-                .child(if search_empty { "Поиск по AniLib".to_owned() } else { self.search.clone() }))
-            .child(div().text_xs().text_color(rgb(p.muted)).child(if search_focused { "Enter" } else { "Ctrl+L" }));
+            .child(icon("search", p.dim, 15.0))
+            .child(div().min_w_0().flex_1().truncate().text_size(px(13.0))
+                .text_color(rgb(if search_empty { p.dim } else { p.text }))
+                .child(if search_empty { "Поиск аниме…".to_owned() } else { self.search.clone() }))
+            .child(div().text_size(px(11.0)).px_1().rounded(px(6.0)).border_1()
+                .border_color(rgb(p.border)).text_color(rgb(p.dim))
+                .child(if search_focused { "Enter" } else { "Ctrl K" }));
 
-        div().h(px(46.0)).flex_none().flex().items_center().gap_2().px_3()
-            .bg(rgb(p.chrome)).border_b_1().border_color(rgb(p.border))
+        let left = div().h_full().flex_1().min_w_0().flex().items_center().gap_1()
             .child(brand)
             .child(icon_button("history-back", "back", "Назад · Alt+←", p, back)
                 .when(back, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(false, w, cx)))))
             .child(icon_button("history-forward", "forward", "Вперёд · Alt+→", p, forward)
                 .when(forward, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(true, w, cx)))))
+            .child(drag_area(div().flex_1().h_full()));
+
+        let right = div().h_full().flex_1().min_w_0().flex().items_center().justify_end().gap_1()
             .child(drag_area(div().flex_1().h_full()))
-            .child(search)
-            .child(drag_area(div().flex_1().h_full()))
-            .child(icon_button("title-theme", "theme", "Переключить тему", p, true)
+            .child(icon_button("title-random", "dice", "Случайный тайтл с текущей страницы", p, can_pick)
+                .when(can_pick, |b| b.on_click(cx.listener(|s, _, w, cx| {
+                    if let Content::Feed(feed) = &s.content {
+                        let title = feed.items.choose(&mut rand::thread_rng()).cloned();
+                        if let Some(title) = title { s.navigate(Route::Details(Box::new(title)), w, cx); }
+                    }
+                }))))
+            .child(icon_button("title-keys", "keyboard", "Горячие клавиши · F1", p, true)
+                .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Keys, w, cx))))
+            .child(div().id("title-theme").tab_stop(true).size(px(30.0)).flex_none()
+                .flex().items_center().justify_center().rounded_md().cursor_pointer()
+                .hover(|el| el.bg(rgb(p.control))).tooltip(tooltip("Переключить тему", p))
+                .child(div().size(px(14.0)).rounded_full().bg(rgb(p.accent)))
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.appearance = match s.appearance { Appearance::Graphite => Appearance::Midnight, Appearance::Midnight => Appearance::Graphite };
                     cx.notify();
                 })))
-            .child(icon_button("title-account", "account", "Аккаунт", p, true)
+            .child(text_button("title-account", "Аккаунт", p).h(px(27.0)).gap_1().px_2().flex_none()
+                .child(icon("account", p.muted, 14.0))
                 .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))
-            .when(!cfg!(target_os = "macos"), |b| {
-                b.child(div().ml_1().flex().flex_none().items_center().gap_0p5()
-                    .child(icon_button("window-minimize", "minimize", "Свернуть", p, true)
+            .when(controls, |b| {
+                b.child(div().ml_2().h_full().flex().flex_none().items_center()
+                    .child(window_button("window-minimize", "minimize", "Свернуть", p)
                         .on_click(|_, w, _| w.minimize_window()))
-                    .child(icon_button("window-maximize",
+                    .child(window_button("window-maximize",
                         if maximized { "restore" } else { "maximize" },
-                        if maximized { "Восстановить" } else { "Развернуть" }, p, true)
+                        if maximized { "Восстановить" } else { "Развернуть" }, p)
                         .on_click(|_, w, _| { w.zoom_window(); w.refresh(); }))
-                    .child(icon_button("window-close", "close", "Закрыть", p, true)
+                    .child(window_button("window-close", "close", "Закрыть", p)
                         .on_click(|_, w, _| w.remove_window())))
-            })
+            });
+
+        div().relative().h(px(TITLEBAR)).flex_none().flex().items_center().gap_3().pl_3()
+            .bg(rgb(p.chrome)).border_b_1().border_color(rgb(p.border))
+            .child(left).child(search).child(right)
+            .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).flex().justify_center()
+                .child(div().w_2_3().h_full().bg(linear_gradient(90.0,
+                    linear_color_stop(gpui::rgba(0x9a96ff00), 0.0),
+                    linear_color_stop(gpui::rgba(0x9a96ff18), 1.0)))))
     }
 
     fn nav_item(&self, section: Section, glyph: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette();
         let active = self.history.current().active() == Some(section);
-        div().id(glyph).tab_stop(true).w_full().h(px(55.0)).flex_none()
-            .flex().flex_col().items_center().justify_center().gap_1().rounded_md()
-            .border_1().border_color(rgb(if active { p.border } else { p.chrome }))
-            .bg(rgb(if active { p.panel } else { p.chrome }))
-            .text_xs().text_color(rgb(if active { p.accent } else { p.muted }))
+        div().id(glyph).tab_stop(true).size(px(40.0)).flex_none().relative()
+            .flex().items_center().justify_center().rounded(px(10.0)).border_1()
+            .border_color(rgb(if active { p.border } else { p.background }))
+            .when(active, |b| b.bg(rgb(p.panel)))
             .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.border_color(rgb(p.accent)))
-            .cursor_pointer()
-            .child(icon(glyph, if active { p.accent } else { p.muted }, 18.0))
-            .child(div().max_w_full().truncate().child(section.label()))
-            .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::section(section), w, cx)))
+            .cursor_pointer().tooltip(tooltip(section.label(), p))
+            .child(icon(glyph, if active { p.accent } else { p.dim }, 19.0))
+            .when(active, |b| b.child(div().absolute().top(px(10.0)).left(px(-10.0))
+                .w(px(3.0)).h(px(18.0)).rounded_full().bg(rgb(p.accent))))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if section == Section::Settings {
+                    s.open_settings(SettingsTab::Appearance, w, cx);
+                } else {
+                    s.navigate(Route::section(section), w, cx);
+                }
+            }))
     }
 
     pub(super) fn rail(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let p = self.palette();
-        div().id("rail").w(px(104.0)).h_full().min_h_0().flex_none().flex().flex_col()
-            .overflow_y_scroll().gap_1().p_2()
-            .bg(rgb(p.chrome)).border_r_1().border_color(rgb(p.border))
+        div().id("rail").w(px(RAIL)).h_full().min_h_0().flex_none().flex().flex_col()
+            .items_center().overflow_y_scroll().gap(px(6.0)).pt(px(14.0)).pb(px(12.0))
             .children(NAV.iter().map(|&(section, glyph)| self.nav_item(section, glyph, cx)))
             .child(div().flex_1().min_h_2())
             .child(self.nav_item(Section::Settings, "settings", cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_scales_like_the_desktop_toolbar() {
+        assert_eq!(search_width(1360.0, true), 600.0);
+        assert_eq!(search_width(960.0, true), 310.0);
+        assert!(search_width(700.0, true) >= 100.0);
     }
 }

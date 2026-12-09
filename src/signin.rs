@@ -224,10 +224,10 @@ fn button(
 ) -> Stateful<Div> {
     div().id(id).tab_index(0)
         .cursor_pointer().rounded(px(8.)).px_3().py_2()
-        .bg(rgb(if primary { 0xbdb8ff } else { 0x353641 }))
-        .text_color(rgb(if primary { 0x191626 } else { 0xf3f2f7 }))
-        .hover(|el| el.bg(rgb(if primary { 0xccc8ff } else { 0x484956 })))
-        .focus(|el| el.border_1().border_color(rgb(0xcfcaff)))
+        .bg(rgb(if primary { 0xf4f4f5 } else { 0x333335 }))
+        .text_color(rgb(if primary { 0x1f1f1f } else { 0xf4f4f5 }))
+        .hover(|el| el.bg(rgb(if primary { 0xe6e4ff } else { 0x3b3b3d })))
+        .focus(|el| el.border_1().border_color(rgb(0x9a96ff)))
         .on_click(cx.listener(move |view, _, _, cx| activate(view, cx)))
         .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
             if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -245,25 +245,25 @@ impl Render for SignIn {
             Phase::SignedIn { .. } => "Вы вошли в AniLib",
             _ => "Вход в AniLib",
         };
-        let mut panel = div().flex().flex_col().gap_3().p_5().w_full().max_w(px(550.))
-            .rounded(px(12.)).border_1().border_color(rgb(0x383945))
-            .bg(rgb(0x24242d)).text_color(rgb(0xf3f2f7))
-            .child(div().text_xl().child(heading));
+        let mut panel = div().flex().flex_col().gap_3().p(px(22.0)).w_full().max_w(px(440.0))
+            .rounded(px(12.)).border_1().border_color(rgb(0x373739))
+            .bg(rgb(0x262628)).text_color(rgb(0xf4f4f5))
+            .child(div().text_size(px(20.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(heading));
         let mut actions = div().flex().flex_row().flex_wrap().gap_2().tab_group();
         match &self.phase {
             Phase::SignedOut => {
                 panel = panel
                     .child(div().text_sm().child("Вход откроется на официальном сайте в браузере."))
                     .child(div().text_sm().child("Пароль в приложении не вводится."))
-                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Сессия хранится только до закрытия приложения."));
+                    .child(div().text_sm().text_color(rgb(0xa9a9ae)).child("Сессия хранится только до закрытия приложения."));
                 actions = actions.child(button("signin-start", "Открыть страницу входа", true, Self::begin, cx));
             }
             Phase::Waiting(_) => {
                 panel = panel
                     .child(div().text_sm().child("Скопируйте полную ссылку возврата AniLib из браузера."))
                     .child(div().text_sm().child("В адресе должны остаться code и state."))
-                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Если адрес изменился, начните вход заново."))
-                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Не вставляйте пароль или токен."));
+                    .child(div().text_sm().text_color(rgb(0xa9a9ae)).child("Если адрес изменился, начните вход заново."))
+                    .child(div().text_sm().text_color(rgb(0xa9a9ae)).child("Не вставляйте пароль или токен."));
                 actions = actions
                     .child(button("signin-paste", "Вставить ссылку и войти", true, Self::paste_callback, cx))
                     .child(button("signin-cancel", "Отмена", false, Self::cancel, cx));
@@ -274,14 +274,14 @@ impl Render for SignIn {
             }
             Phase::SignedIn { user, .. } => {
                 panel = panel.child(div().text_lg().child(user.username.clone()))
-                    .child(div().text_sm().text_color(rgb(0xb1adbf)).child("Выход здесь не завершает сессию в браузере."));
+                    .child(div().text_sm().text_color(rgb(0xa9a9ae)).child("Выход здесь не завершает сессию в браузере."));
                 actions = actions.child(button("signin-logout", "Выйти из приложения", false, Self::cancel, cx));
             }
         }
         if let Some(message) = self.notice {
-            panel = panel.child(div().text_sm().text_color(rgb(0xffb0bf)).child(message));
+            panel = panel.child(div().text_sm().text_color(rgb(0xff7a8a)).child(message));
         }
-        div().w_full().p_5().child(panel.child(actions))
+        div().w_full().child(panel.child(actions))
     }
 }
 

@@ -17,7 +17,7 @@ use anilib_native::{
 };
 use gpui::{
     AnyView, App, AppContext as _, AssetSource, Bounds, Context, FocusHandle, KeyDownEvent, Render,
-    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, linear_color_stop, linear_gradient, prelude::*, px,
     rgb, size,
 };
 use routing::{History, Route, Section};
@@ -58,10 +58,12 @@ struct Palette {
     background: u32,
     chrome: u32,
     panel: u32,
+    control: u32,
     hover: u32,
     border: u32,
     text: u32,
     muted: u32,
+    dim: u32,
     accent: u32,
 }
 
@@ -69,15 +71,24 @@ impl Appearance {
     fn palette(self) -> Palette {
         match self {
             Self::Graphite => Palette {
-                background: 0x1c1c1e, chrome: 0x202023, panel: 0x28282b, hover: 0x35353a,
-                border: 0x37373b, text: 0xf4f4f5, muted: 0xa9a9ae, accent: 0x9a96ff,
+                background: 0x1f1f1f, chrome: 0x202022, panel: 0x262628,
+                control: 0x333335, hover: 0x3b3b3d, border: 0x373739,
+                text: 0xf4f4f5, muted: 0xa9a9ae, dim: 0x6c6c72, accent: 0x9a96ff,
             },
             Self::Midnight => Palette {
-                background: 0x10111a, chrome: 0x171822, panel: 0x1e2030, hover: 0x2b3048,
-                border: 0x32364c, text: 0xe9ebf8, muted: 0xa6aac0, accent: 0xada1ff,
+                background: 0x10111a, chrome: 0x171822, panel: 0x1e2030,
+                control: 0x292b40, hover: 0x333752, border: 0x32364c,
+                text: 0xe9ebf8, muted: 0xa6aac0, dim: 0x727794, accent: 0xada1ff,
             },
         }
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Appearance,
+    Keys,
 }
 
 enum Content {
@@ -97,6 +108,7 @@ pub(crate) struct WindowState {
     history: History,
     search: String,
     appearance: Appearance,
+    settings_tab: SettingsTab,
     generation: u64,
     latest: Arc<AtomicU64>,
     slots: Arc<tokio::sync::Semaphore>,
@@ -112,7 +124,7 @@ pub(crate) fn open(
     api: AnimeApi,
     account_factory: Option<AccountFactory>,
 ) {
-    let bounds = Bounds::centered(None, size(px(1120.0), px(750.0)), cx);
+    let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
     let account = account_factory.map(|factory| factory(cx, &api, &runtime));
     if let Err(error) = cx.open_window(
         WindowOptions {
@@ -123,7 +135,7 @@ pub(crate) fn open(
                 ..Default::default()
             }),
             window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(700.0), px(490.0))),
+            window_min_size: Some(size(px(960.0), px(600.0))),
             app_id: Some("ru.anilib.native".into()),
             ..Default::default()
         },
@@ -137,6 +149,7 @@ pub(crate) fn open(
                     history: History::default(),
                     search: String::new(),
                     appearance: Appearance::default(),
+                    settings_tab: SettingsTab::default(),
                     generation: 0,
                     latest: Arc::new(AtomicU64::new(0)),
                     slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -157,6 +170,12 @@ pub(crate) fn open(
 impl WindowState {
     fn palette(&self) -> Palette {
         self.appearance.palette()
+    }
+
+    fn open_settings(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_tab = tab;
+        self.navigate(Route::section(Section::Settings), window, cx);
+        cx.notify();
     }
 
     fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,7 +304,9 @@ impl WindowState {
             return;
         }
         if self.history.current().active() == Some(Section::Account) { return; }
-        if key.key == "l" && (key.modifiers.control || key.modifiers.platform) {
+        if key.key == "f1" {
+            self.open_settings(SettingsTab::Keys, window, cx);
+        } else if matches!(key.key.as_str(), "k" | "l") && (key.modifiers.control || key.modifiers.platform) {
             self.search_focus.focus(window);
         } else if self.search_focus.is_focused(window) {
             return;
@@ -302,7 +323,10 @@ impl Render for WindowState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         div().size_full().flex().flex_col()
-            .bg(rgb(p.background)).text_color(rgb(p.text))
+            .bg(linear_gradient(156.0,
+                linear_color_stop(rgb(p.background), 0.0),
+                linear_color_stop(rgb(p.chrome), 1.0)))
+            .text_color(rgb(p.text)).text_size(px(14.0))
             .track_focus(&self.page_focus)
             .on_key_down(cx.listener(Self::keyboard))
             .child(self.titlebar(window, cx))

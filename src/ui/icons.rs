@@ -1,7 +1,7 @@
 //! Compact line icons. GPUI colors the mask with the current theme.
 pub const NAMES: &[&str] = &[
     "home", "catalog", "lists", "stats", "moments", "clips", "downloads", "settings",
-    "account", "search", "back", "forward", "theme", "minimize", "maximize", "restore", "close",
+    "account", "search", "back", "forward", "dice", "keyboard", "spark", "theme", "minimize", "maximize", "restore", "close",
 ];
 
 pub fn asset(name: &str) -> Option<String> {
@@ -18,6 +18,9 @@ pub fn asset(name: &str) -> Option<String> {
         "search" => "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm5 11.5 4.5 4.5",
         "back" => "M20 12H4m6-6-6 6 6 6",
         "forward" => "M4 12h16m-6-6 6 6-6 6",
+        "dice" => "M5 8h10v11H5ZM9 5l6-3 6 8-4 4M8 11h.1m4 5h.1m4-10h.1m2 4h.1",
+        "keyboard" => "M3 6h18v12H3ZM6 10h.1m4 0h.1m4 0h.1m4 0h.1M7 14h10",
+        "spark" => "m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z",
         "theme" => "M21 13a9 9 0 0 1-10-10A9 9 0 1 0 21 13Z",
         "minimize" => "M5 12h14",
         "maximize" => "M6 6h12v12H6Z",
