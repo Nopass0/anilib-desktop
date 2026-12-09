@@ -1,0 +1,83 @@
+name: Inspect the actual AniLib GPUI Windows titlebar
+on:
+  push:
+    branches: [capture/anilib-gpui-win-diagnostics]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and open the published Windows preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = 'gpui-v0.1.0-experimental.2'
+          $sha = (gh api "repos/Nopass0/anilib-desktop/git/ref/tags/$tag" --jq .object.sha).Trim()
+          if ($sha -ne '794490be5f342de69bfe7bdc20a842cbde5c10e6') { throw 'Expected the reviewed native titlebar source' }
+          New-Item -ItemType Directory temp-pkg, proof | Out-Null
+          gh release download $tag --repo Nopass0/anilib-desktop --dir temp-pkg --pattern 'AniLib-GPUI-Nightly-Portable.exe' --pattern 'SHA256SUMS.txt'
+          if ($LASTEXITCODE -ne 0) { throw 'Public release download failed' }
+          $exe = (Resolve-Path 'temp-pkg/AniLib-GPUI-Nightly-Portable.exe').Path
+          $line = @(Get-Content temp-pkg/SHA256SUMS.txt | Where-Object { $_ -cmatch '^[a-f0-9]{64}  AniLib-GPUI-Nightly-Portable\.exe$' })
+          if ($line.Count -ne 1 -or ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $line[0].Substring(0,64))) { throw 'Portable hash mismatch' }
+          Add-Type -AssemblyName System.Drawing
+          $p = @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WinDiagnostic {
+            [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+            [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w,out Rect r);
+            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w,out Rect r);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w,ref Point p);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w,int x,int y,int a,int b,bool r);
+            [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+          }
+          '@
+          Add-Type -TypeDefinition $p
+          function Capture([string] $name) {
+            $r = [WinDiagnostic+Rect]::new()
+            $c = [WinDiagnostic+Rect]::new()
+            $o = [WinDiagnostic+Point]::new()
+            [WinDiagnostic]::GetWindowRect($h, [ref]$r) | Out-Null
+            [WinDiagnostic]::GetClientRect($h, [ref]$c) | Out-Null
+            [WinDiagnostic]::ClientToScreen($h, [ref]$o) | Out-Null
+            "screen $screenW x $screenH; frame $($r.Left),$($r.Top),$($r.Right),$($r.Bottom); client $($o.X),$($o.Y) $($c.Right)x$($c.Bottom); DPI $([WinDiagnostic]::GetDpiForWindow($h))" | Tee-Object -FilePath "proof/$name.txt"
+            $bitmap = [Drawing.Bitmap]::new($screenW, $screenH)
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            try {
+              $graphics.CopyFromScreen(0,0,0,0,[Drawing.Size]::new($screenW,$screenH))
+              $bitmap.Save((Join-Path $PWD "proof/$name.png"),[Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose(); $bitmap.Dispose() }
+          }
+          $app = Start-Process $exe -PassThru -RedirectStandardError (Join-Path $PWD 'proof/native.log')
+          try {
+            for ($i=0; $i -lt 40; $i++) {
+              $app.Refresh()
+              if ($app.HasExited) { throw "Preview exited: $($app.ExitCode)" }
+              if ($app.MainWindowHandle -ne [IntPtr]::Zero) { break }
+              Start-Sleep -Milliseconds 250
+            }
+            $h = $app.MainWindowHandle
+            if ($h -eq [IntPtr]::Zero) { throw 'Native preview did not open' }
+            $screenW=[WinDiagnostic]::GetSystemMetrics(0)
+            $screenH=[WinDiagnostic]::GetSystemMetrics(1)
+            [WinDiagnostic]::SetForegroundWindow($h) | Out-Null
+            Start-Sleep -Seconds 1
+            Capture 'default-window'
+            [WinDiagnostic]::MoveWindow($h, 16, 22, [Math]::Min(1180,$screenW-48), [Math]::Min(790,$screenH-56), $true) | Out-Null
+            Start-Sleep -Seconds 1
+            Capture 'fitted-window'
+          } finally { if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue } }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-native-windows-titlebar
+          path: proof
+          if-no-files-found: warn
