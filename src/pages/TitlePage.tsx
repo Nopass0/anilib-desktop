@@ -4,8 +4,8 @@
  * @module pages/TitlePage
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookmarkPlus, Check, CloudOff, Download, Loader2, Play, Star, Trash2 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { BookmarkCheck, BookmarkPlus, CalendarClock, Check, ChevronDown, CloudOff, Download, Heart, Loader2, Pause, Play, RotateCcw, Star, Trash2, X, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AnimeCard } from "../components/AnimeCard";
 import { EmptyState, Menu, MenuItem, Modal, Segmented, Skeleton } from "../components/ui";
@@ -23,8 +23,29 @@ import { useContextMenu } from "../state/contextMenu";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useSettings } from "../state/settings";
 import { useToast } from "../state/toast";
-import { Img } from "../components/Img";
+import { ParallaxCover } from "../components/ParallaxCover";
 import { imgSrc } from "../lib/img";
+
+/**
+ * Picks a Lucide icon for a bookmark folder by its name.
+ */
+function folderIcon(name: string): LucideIcon {
+  const n = name.toLowerCase();
+  if (n.includes("смотрю") || n.includes("watching")) return Play;
+  if (n.includes("заплан") || n.includes("planned")) return CalendarClock;
+  if (n.includes("просмотр") || n.includes("finished") || n.includes("completed")) return Check;
+  if (n.includes("брошен") || n.includes("dropped")) return X;
+  if (n.includes("отлож") || n.includes("hold") || n.includes("pause")) return Pause;
+  if (n.includes("любим") || n.includes("fav")) return Heart;
+  if (n.includes("повтор") || n.includes("rewatch")) return RotateCcw;
+  return BookmarkCheck;
+}
+
+/** Colored Lucide icon for a bookmark folder. */
+function FolderIcon({ name, color, size = 16 }: { name: string; color?: string | null; size?: number }): ReactNode {
+  const Icon = folderIcon(name);
+  return <Icon size={size} color={color ?? "var(--accent)"} />;
+}
 
 /**
  * "Add to list" menu.
@@ -69,36 +90,53 @@ function ListMenu({ title }: { title: AnimeDetails }): ReactNode {
         <BookmarkPlus size={16} /> В список
       </button>
     );
+  const bookmarked = !!current;
+
   return (
-    <Menu
-      trigger={(toggle) => (
-        <button className="btn" onClick={toggle}>
-          {current ? <span className="dot" style={{ background: current.color ?? "var(--accent)" }} /> : <BookmarkPlus size={16} />}
-          {current ? current.name : "В список"}
-        </button>
-      )}
-    >
-      {(close) => (
-        <>
-          <div className="menu-label">Мои списки</div>
-          {(folders.data ?? []).map((f) => (
-            <MenuItem key={f.id} checked={f.id === current?.id} onClick={() => (close(), void setFolder(f.id, f.name))}>
-              <span className="row" style={{ gap: 8 }}>
-                <span className="dot" style={{ background: f.color ?? "var(--accent)" }} /> {f.name}
-              </span>
-            </MenuItem>
-          ))}
-          {current && (
-            <>
-              <div className="menu-sep" />
-              <MenuItem icon={Trash2} onClick={() => (close(), void remove())}>
-                Убрать из списков
-              </MenuItem>
-            </>
-          )}
-        </>
-      )}
-    </Menu>
+    <div className="list-menu">
+      <Menu
+        trigger={(toggle) => (
+          <button
+            className={`btn list-menu-btn${bookmarked ? " in-list" : ""}`}
+            onClick={toggle}
+            style={bookmarked ? ({ ["--fc" as string]: current.color ?? "var(--accent)" } as CSSProperties) : undefined}
+          >
+            {current ? <FolderIcon name={current.name} color={current.color} /> : <BookmarkPlus size={16} />}
+            <span className="list-menu-label">{current ? current.name : "В список"}</span>
+            <ChevronDown size={14} className="list-menu-caret" />
+          </button>
+        )}
+      >
+        {(close) => (
+          <div className="list-menu-panel">
+            <div className="menu-label">Мои списки</div>
+            <div className="list-menu-scroll">
+              {(folders.data ?? []).map((f) => {
+                const active = f.id === current?.id;
+                return (
+                  <MenuItem key={f.id} checked={active} onClick={() => (close(), void setFolder(f.id, f.name))}>
+                    <span className="row" style={{ gap: 8, flex: 1, minWidth: 0 }}>
+                      <FolderIcon name={f.name} color={f.color} />
+                      <span className="list-menu-name">{f.name}</span>
+                    </span>
+                    {active && <Check size={14} className="list-menu-check" />}
+                  </MenuItem>
+                );
+              })}
+              {folders.data && folders.data.length === 0 && <div className="dim list-menu-empty">Папок пока нет</div>}
+            </div>
+            {current && (
+              <>
+                <div className="menu-sep" />
+                <MenuItem icon={Trash2} onClick={() => (close(), void remove())}>
+                  Убрать из списков
+                </MenuItem>
+              </>
+            )}
+          </div>
+        )}
+      </Menu>
+    </div>
   );
 }
 
@@ -201,12 +239,15 @@ export default function TitlePage(): ReactNode {
   const [expanded, setExpanded] = useState(true);
   const [queueing, setQueueing] = useState(false);
   const [dlOpen, setDlOpen] = useState(false);
+  const qc = useQueryClient();
+  const epPrefetchTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(epPrefetchTimer.current), []);
   const details = useQuery({ queryKey: ["title", slug], queryFn: () => ipc.title(slug) });
   const animeId = details.data?.id;
   const episodes = useQuery({ queryKey: ["episodes", animeId], queryFn: () => ipc.episodes(animeId ?? 0), enabled: animeId !== undefined });
   const history = useQuery({ queryKey: ["history", "title", animeId], queryFn: () => ipc.historyTitle(animeId ?? 0), enabled: animeId !== undefined });
-  const relations = useQuery({ queryKey: ["relations", slug], queryFn: () => ipc.relations(slug) });
-  const similar = useQuery({ queryKey: ["similar", slug], queryFn: () => ipc.similar(slug) });
+  const relations = useQuery({ queryKey: ["relations", slug], queryFn: () => ipc.relations(slug), enabled: !!details.data });
+  const similar = useQuery({ queryKey: ["similar", slug], queryFn: () => ipc.similar(slug), enabled: !!details.data });
   const allDownloads = useDownloads();
   const downloads = downloadedEpisodes(allDownloads);
   const { settings } = useSettings();
@@ -311,7 +352,7 @@ export default function TitlePage(): ReactNode {
     <div>
       <section className="hero glass">
         <div className="hero-bg" style={{ backgroundImage: `url("${imgSrc(t.background?.url || t.cover?.default)}")` }} />
-        <Img className="hero-cover" src={t.cover?.default} eager />
+        <ParallaxCover className="hero-cover" src={t.cover?.default} alt={titleName(t)} eager />
         <div className="hero-info">
           <div className="row wrap" style={{ gap: 6 }}>
             {t.type && <span className="badge">{t.type.label}</span>}
@@ -339,7 +380,7 @@ export default function TitlePage(): ReactNode {
               </button>
             ))}
           </div>
-          <div className="row wrap" style={{ marginTop: 6 }}>
+          <div className="row wrap hero-actions">
             {resume ? (
               <button className="btn primary" onClick={() => nav(`/watch/${t.slug_url}/${resume.episodeId}?t=${Math.floor(resume.position)}`)}>
                 <Play size={16} fill="currentColor" /> Продолжить · {resume.episodeNumber} серия
@@ -431,17 +472,35 @@ export default function TitlePage(): ReactNode {
                 key={ep.id}
                 className={`ep-tile ${frac >= 0.9 ? "watched" : ""}`}
                 style={{ animationDelay: `${Math.min(i, 24) * 18}ms` }}
-                onClick={() => nav(watchUrl)}
+                onMouseEnter={() => {
+                  window.clearTimeout(epPrefetchTimer.current);
+                  epPrefetchTimer.current = window.setTimeout(() => {
+                    void qc.prefetchQuery({ queryKey: ["episode", ep.id], queryFn: () => ipc.episode(ep.id), staleTime: 5 * 60_000 });
+                  }, 120);
+                }}
+                onMouseLeave={() => window.clearTimeout(epPrefetchTimer.current)}
+                onClick={() => {
+                  window.clearTimeout(epPrefetchTimer.current);
+                  nav(watchUrl);
+                }}
                 onContextMenu={ctx.handler(() => [
                   { label: p && frac < 0.9 ? `Продолжить с ${Math.floor(p.position / 60)}:${String(Math.floor(p.position % 60)).padStart(2, "0")}` : "Смотреть", icon: "play", run: () => nav(watchUrl) },
                   { label: "Смотреть с начала", icon: "play", run: () => nav(`/watch/${t.slug_url}/${ep.id}`) },
                   "sep",
-                  { label: "Открыть на сайте", icon: "external", run: () => void openUrl(`https://v4.animelib.org/ru/anime/${t.slug_url}/watch?episode=${ep.id}`) },
-                  { label: "Копировать ссылку", icon: "link", run: () => ctx.copy(`https://v4.animelib.org/ru/anime/${t.slug_url}/watch?episode=${ep.id}`) },
+                  { label: "Открыть на сайте", icon: "external", run: () => void openUrl(`https://v5.animelib.org/ru/anime/${t.slug_url}/watch?episode=${ep.id}`) },
+                  { label: "Копировать ссылку", icon: "link", run: () => ctx.copy(`https://v5.animelib.org/ru/anime/${t.slug_url}/watch?episode=${ep.id}`) },
                 ], `Серия ${ep.number}`)}
               >
                 <span className="ep-thumb">
-                  {thumb ? <img src={thumb} alt="" loading="lazy" className="ep-thumb-img" /> : <span className="ep-thumb-num">{ep.number}</span>}
+                  {thumb ? (
+                    settings.parallax.enabled && settings.parallax.episodeThumbs ? (
+                      <ParallaxCover src={thumb} thumbEpisodeId={ep.id} className="ep-thumb-img" interactive="parent" />
+                    ) : (
+                      <img src={thumb} alt="" loading="lazy" className="ep-thumb-img" />
+                    )
+                  ) : (
+                    <span className="ep-thumb-num">{ep.number}</span>
+                  )}
                   {thumb && <span className="ep-num-badge">{ep.number}</span>}
                   {downloads.has(ep.id) && <Download size={12} className="dl-mark" aria-label="Скачано" />}
                   {frac > 0 && <span className="bar" style={{ width: `${Math.round(frac * 100)}%` }} />}

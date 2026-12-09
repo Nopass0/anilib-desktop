@@ -128,7 +128,7 @@ export function createPkce(): PkceChallenge {
 
 /**
  * Build the URL the user must open in a browser to log in and obtain an authorization `code`.
- * @param redirectUri Must be a registered callback, normally `https://v4.animelib.org/ru/front/auth/oauth/callback`.
+ * @param redirectUri Must be a registered callback, normally `https://v5.animelib.org/ru/front/auth/oauth/callback`.
  * @param pkce PKCE material from {@link createPkce}.
  * @returns Authorization URL.
  */

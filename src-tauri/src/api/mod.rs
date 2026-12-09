@@ -23,15 +23,21 @@ mod ttl {
     /// Dictionaries rarely change.
     pub const CONSTANTS: Duration = Duration::from_secs(24 * 3600);
     /// Title pages.
-    pub const TITLE: Duration = Duration::from_secs(10 * 60);
+    pub const TITLE: Duration = Duration::from_secs(15 * 60);
     /// Catalog pages.
-    pub const CATALOG: Duration = Duration::from_secs(3 * 60);
+    pub const CATALOG: Duration = Duration::from_secs(5 * 60);
     /// Episode lists / episodes.
     pub const EPISODES: Duration = Duration::from_secs(5 * 60);
     /// New releases feed.
-    pub const FEED: Duration = Duration::from_secs(60);
-    /// User data (short, invalidated on mutations).
-    pub const USER: Duration = Duration::from_secs(30);
+    pub const FEED: Duration = Duration::from_secs(180);
+    /// User data (invalidated automatically on mutations).
+    pub const USER: Duration = Duration::from_secs(120);
+}
+
+/// Extracts numeric title id from a slug such as `"20152--frieren"` or `"20152"`.
+pub(crate) fn parse_slug_id(slug_url: &str) -> Option<i64> {
+    let head = slug_url.split("--").next()?.trim();
+    head.parse::<i64>().ok().filter(|&id| id > 0)
 }
 
 /// Typed facade over the API.
@@ -55,7 +61,7 @@ impl AnimeApi {
     }
 
     /// GET helper returning only `data`.
-    async fn data<T: DeserializeOwned>(&self, path: &str, q: Query, ttl: Duration) -> AppResult<T> {
+    async fn data<T: DeserializeOwned + Send + 'static>(&self, path: &str, q: Query, ttl: Duration) -> AppResult<T> {
         Ok(self.client.get::<T>(path, &q, CachePolicy::Ttl(ttl)).await?.data)
     }
 
@@ -100,13 +106,39 @@ impl AnimeApi {
             "episodes", "episodes_count", "episodesSchedule", "shiki_rate",
         ];
         let q = Query::new().push_all("fields", &fields);
-        let mut d: AnimeDetails = self.data(&format!("/anime/{}", encode_segment(slug_url)), q, ttl::TITLE).await?;
+        let path = format!("/anime/{}", encode_segment(slug_url));
+        let logged_in = self.client.tokens().get().is_some();
+        let slug_id = if logged_in { parse_slug_id(slug_url) } else { None };
+
+        // `fields[]=userBookmark` is rejected for single titles (422), so fetch it in parallel when slug has numeric ID.
+        let (details_res, bm_res) = if let Some(id) = slug_id {
+            let (dr, br) = tokio::join!(
+                self.data::<AnimeDetails>(&path, q, ttl::TITLE),
+                self.title_bookmark(id),
+            );
+            (dr, Some(br))
+        } else {
+            (self.data::<AnimeDetails>(&path, q, ttl::TITLE).await, None)
+        };
+
+        let mut d: AnimeDetails = details_res?;
         d.description = d.summary_doc.as_ref().map(doc_to_text).unwrap_or_default();
-        // `fields[]=userBookmark` is rejected for single titles (422); the bookmark has its own endpoint.
-        if self.client.tokens().get().is_some() {
+        if let Some(br) = bm_res {
+            d.user_bookmark = br.ok().flatten();
+        } else if logged_in {
             d.user_bookmark = self.title_bookmark(d.base.id).await.ok().flatten();
         }
         Ok(d)
+    }
+
+    /// Pre-warms TLS/HTTP2 pool and core startup endpoints in parallel without blocking app launch.
+    pub async fn warmup(&self) {
+        let authed = self.client.tokens().get().is_some();
+        if authed {
+            let _ = tokio::join!(self.latest(1), self.constants(), self.me(), self.folders());
+        } else {
+            let _ = tokio::join!(self.latest(1), self.constants());
+        }
     }
 
     /// The logged-in user's bookmark of one title (`GET /anime/{id}/bookmark`).
@@ -177,7 +209,7 @@ impl AnimeApi {
         let page = page.max(1);
         let (sort_by, sort_type) = if sort == "best" { ("votes_up", "desc") } else { ("id", "desc") };
         let q = Query::new().push("post_id", post_id).push("post_type", post_type).push("page", page).push("sort_by", sort_by).push("sort_type", sort_type);
-        let env = self.client.get::<Raw>("/comments", &q, CachePolicy::Ttl(Duration::from_secs(60))).await?;
+        let env = self.client.get::<Raw>("/comments", &q, CachePolicy::Ttl(Duration::from_secs(180))).await?;
         let has_next = env.meta.as_ref().and_then(|m| m.get("has_next_page")).and_then(Value::as_bool).unwrap_or(false);
         Ok(CommentsPage { root: env.data.root, replies: env.data.replies, page, has_next })
     }
@@ -404,6 +436,14 @@ mod tests {
         assert_eq!(u, "https://video2.cdnlibs.org/uploads/b.mp4");
         assert!(resolve_video_url(&[], None, "/x").is_err());
         assert_eq!(resolve_video_url(&[], None, "https://a/b").expect("abs"), "https://a/b");
+    }
+
+    #[test]
+    fn parse_slug_id_handles_numeric_and_slug_forms() {
+        assert_eq!(parse_slug_id("20152--frieren-beyond-journeys-end"), Some(20152));
+        assert_eq!(parse_slug_id("12345"), Some(12345));
+        assert_eq!(parse_slug_id("0--zero"), None);
+        assert_eq!(parse_slug_id("frieren"), None);
     }
 }
 

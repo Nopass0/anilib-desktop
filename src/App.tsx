@@ -9,6 +9,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { LoginDialog } from "./components/LoginDialog";
+import { OnboardingWizard } from "./components/OnboardingWizard";
 import { Rail } from "./components/Rail";
 import { TitleBar } from "./components/TitleBar";
 import { PageLoader, Splash } from "./components/Loader";
@@ -16,6 +17,7 @@ import { Ambient, WaveBackground } from "./components/WaveBackground";
 import { Aurora, Particles } from "./components/Effects";
 import { effectFor, themeById } from "./lib/themes";
 import { initImageProxy } from "./lib/img";
+import HomePage from "./pages/HomePage";
 import { AuthProvider } from "./state/auth";
 import { useDownloads } from "./state/downloads";
 import { autoScale, SettingsProvider, useSettings } from "./state/settings";
@@ -23,7 +25,6 @@ import { ToastProvider } from "./state/toast";
 import { ContextMenuProvider } from "./state/contextMenu";
 import { GlobalHotkeys } from "./components/GlobalHotkeys";
 
-const HomePage = lazy(() => import("./pages/HomePage"));
 const CatalogPage = lazy(() => import("./pages/CatalogPage"));
 const TitlePage = lazy(() => import("./pages/TitlePage"));
 const WatchPage = lazy(() => import("./pages/WatchPage"));
@@ -36,11 +37,11 @@ const StatsPage = lazy(() => import("./pages/StatsPage"));
 
 /** Shared query client: errors are not retried by React Query (the Rust client already retries). */
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: 0, refetchOnWindowFocus: false, staleTime: 60_000, gcTime: 24 * 3600_000 } },
+  defaultOptions: { queries: { retry: 0, refetchOnWindowFocus: false, staleTime: 3 * 60_000, gcTime: 24 * 3600_000 } },
 });
 
 /** Query families cached across restarts (lists render instantly, then refresh in the background). */
-export const PERSISTED_QUERIES: ReadonlySet<string> = new Set(["latest", "title", "episodes", "constants", "relations", "similar", "folders", "history"]);
+export const PERSISTED_QUERIES: ReadonlySet<string> = new Set(["latest", "catalog-row", "title", "episodes", "constants", "relations", "similar", "folders", "history"]);
 
 /**
  * Whether a query should be written to the persistent cache.
@@ -71,11 +72,11 @@ function applyZoom(scale: number): void {
 function Shell(): ReactNode {
   const { settings, ready } = useSettings();
   const [booted, setBooted] = useState(false);
-  // Splash stays until settings + image proxy are ready (and at least 900 ms for a smooth intro).
+
+  // Splash hides as soon as settings + image proxy are ready (no artificial delay).
   useEffect(() => {
     let alive = true;
-    const minDelay = new Promise((r) => window.setTimeout(r, 900));
-    void Promise.all([initImageProxy(), minDelay]).then(() => alive && setBooted(true));
+    void initImageProxy().then(() => alive && setBooted(true));
     return () => {
       alive = false;
     };
@@ -137,6 +138,7 @@ function Shell(): ReactNode {
       </div>
       <GlobalHotkeys />
       <LoginDialog />
+      <OnboardingWizard />
       <Splash done={booted && ready} />
     </div>
   );

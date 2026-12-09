@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use bytes::Bytes;
 use rand::RngCore;
@@ -62,6 +62,10 @@ pub fn router(manager: Arc<MediaManager>) -> Router {
         .route("/{token}/a/{id}", get(stream_asset))
         .route("/{token}/d/{id}", get(serve_download))
         .route("/{token}/img", get(serve_image))
+        .route("/{token}/depth", get(serve_depth))
+        .route("/{token}/parallax", get(serve_parallax))
+        .route("/{token}/parallax-thumb/{id}", get(serve_parallax_thumb))
+        .route("/{token}/parallax-frame", post(serve_parallax_frame))
         .route("/{token}/thumb/{id}", get(serve_thumb))
         .route("/{token}/u/{kind}/{name}", get(serve_user_image))
         .route("/{token}/f/{id}", get(serve_registered))
@@ -131,6 +135,33 @@ struct ImageQuery {
     u: String,
 }
 
+/// Query of the cover depth-map / `.anlp` parallax routes.
+#[derive(Debug, Default, serde::Deserialize)]
+struct DepthQuery {
+    /// Remote cover URL (used on `/depth` and `/parallax`).
+    #[serde(default)]
+    u: String,
+    /// When `true`, returns `204 No Content` immediately unless already cached on disk.
+    #[serde(default)]
+    only_cached: bool,
+    /// Queue scheduling priority (`"high"` or `"low"`).
+    #[serde(default)]
+    priority: Option<String>,
+    /// Upscale low-res anime art using `realesr-animevideov3` when installed.
+    #[serde(default)]
+    upscale: bool,
+    /// Prefer GPU execution first (`true` by default).
+    #[serde(default = "default_true")]
+    prefer_gpu: bool,
+    /// Active 3D render mode hint (`"moge3d"`, `"gsplat3d"`, `"figure3d"`, `"combo3d"`).
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Serves a cached/proxied CDN image (see [`super::images`]).
 async fn serve_image(State(m): State<Arc<MediaManager>>, Path(token): Path<String>, axum::extract::Query(q): axum::extract::Query<ImageQuery>) -> Response {
     if let Err(code) = check_token(&m, &token) {
@@ -153,6 +184,184 @@ async fn serve_image(State(m): State<Arc<MediaManager>>, Path(token): Path<Strin
             (status, e.to_string()).into_response()
         }
     }
+}
+
+/// Serves or computes a persistent grayscale PNG depth map for a cover URL (see [`crate::parallax`]).
+///
+/// * Cache hits return `200 OK` (`image/png`, `immutable`) in sub-millisecond time.
+/// * Cache misses with `only_cached=true` or when the neural model is not installed return
+///   `204 No Content` (`no-store`) so the UI falls back cleanly without DevTools 404 noise.
+async fn serve_depth(State(m): State<Arc<MediaManager>>, Path(token): Path<String>, axum::extract::Query(q): axum::extract::Query<DepthQuery>) -> Response {
+    if let Err(code) = check_token(&m, &token) {
+        return code.into_response();
+    }
+    let url = match super::images::validate(&q.u) {
+        Ok(u) => u,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let key = super::images::cache_key(url.as_str());
+    let Some(svc) = m.depth_service() else {
+        return no_content_no_store();
+    };
+
+    if let Some(png) = svc.read_cached(&key).await {
+        return png_immutable_response(png);
+    }
+    if q.only_cached || !svc.model_installed() {
+        return no_content_no_store();
+    }
+
+    let (cover_bytes, _) = match super::images::fetch_cached(&m.image_dir(), m.http(), url.as_str()).await {
+        Ok(pair) => pair,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    };
+    let priority = crate::parallax::Priority::from_query(q.priority.as_deref());
+    match svc.get_or_compute(&key, cover_bytes, priority).await {
+        Ok(png) => png_immutable_response(png),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+    }
+}
+
+/// Serves or computes a compact persistent `.anlp` v2 parallax pack for a remote cover URL.
+async fn serve_parallax(State(m): State<Arc<MediaManager>>, Path(token): Path<String>, axum::extract::Query(q): axum::extract::Query<DepthQuery>) -> Response {
+    if let Err(code) = check_token(&m, &token) {
+        return code.into_response();
+    }
+    let url = match super::images::validate(&q.u) {
+        Ok(u) => u,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let key = super::images::cache_key(url.as_str());
+    let Some(svc) = m.depth_service() else {
+        return no_content_no_store();
+    };
+
+    let priority = crate::parallax::Priority::from_query(q.priority.as_deref());
+    let want_figure = q.mode.as_deref() == Some("figure3d") && priority == crate::parallax::Priority::High;
+    if let Some(pack) = svc.read_cached_pack(&key, q.upscale, want_figure).await {
+        return pack_immutable_response(pack);
+    }
+    if q.only_cached || !svc.model_installed() {
+        return no_content_no_store();
+    }
+
+    let (cover_bytes, _) = match super::images::fetch_cached(&m.image_dir(), m.http(), url.as_str()).await {
+        Ok(pair) => pair,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    };
+    let opts = crate::parallax::PackOptions {
+        upscale: q.upscale,
+        prefer_gpu: q.prefer_gpu,
+        persist: true,
+        figure_3d: want_figure,
+        high_priority: priority == crate::parallax::Priority::High,
+    };
+    match svc.get_or_compute_pack(&key, cover_bytes, priority, opts).await {
+        Ok(pack) => pack_immutable_response(pack),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+    }
+}
+
+/// Serves or computes a persistent `.anlp` v2 parallax pack for a cached episode thumbnail (`/{token}/parallax-thumb/{id}`).
+async fn serve_parallax_thumb(
+    State(m): State<Arc<MediaManager>>,
+    Path((token, id)): Path<(String, i64)>,
+    axum::extract::Query(q): axum::extract::Query<DepthQuery>,
+) -> Response {
+    if let Err(code) = check_token(&m, &token) {
+        return code.into_response();
+    }
+    let Some(svc) = m.depth_service() else {
+        return no_content_no_store();
+    };
+    let key = format!("thumb_{id}");
+    if let Some(pack) = svc.read_cached_pack(&key, q.upscale, false).await {
+        return pack_immutable_response(pack);
+    }
+    if q.only_cached || !svc.model_installed() {
+        return no_content_no_store();
+    }
+
+    let Ok(jpeg) = tokio::fs::read(m.thumb_dir().join(format!("{id}.jpg"))).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let priority = crate::parallax::Priority::from_query(q.priority.as_deref());
+    let opts = crate::parallax::PackOptions {
+        upscale: q.upscale,
+        prefer_gpu: q.prefer_gpu,
+        persist: true,
+        figure_3d: false,
+        high_priority: priority == crate::parallax::Priority::High,
+    };
+    match svc.get_or_compute_pack(&key, Bytes::from(jpeg), priority, opts).await {
+        Ok(pack) => pack_immutable_response(pack),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+    }
+}
+
+/// Computes an ephemeral `.anlp` v2 parallax pack for a paused `<video>` frame (`POST /{token}/parallax-frame`).
+async fn serve_parallax_frame(
+    State(m): State<Arc<MediaManager>>,
+    Path(token): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<DepthQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(code) = check_token(&m, &token) {
+        return code.into_response();
+    }
+    if body.is_empty() || body.len() > 8 * 1024 * 1024 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(svc) = m.depth_service() else {
+        return no_content_no_store();
+    };
+    if !svc.model_installed() {
+        return no_content_no_store();
+    }
+    let key = format!("frame_{}", crate::media::asset::asset_id(&String::from_utf8_lossy(&body[..body.len().min(512)])));
+    // Use full content hash for exact paused frame identity.
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(&body);
+    let exact_key: String = hasher.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let _ = key;
+
+    let opts = crate::parallax::PackOptions { upscale: false, prefer_gpu: q.prefer_gpu, persist: false, figure_3d: false, high_priority: true };
+    match svc.get_or_compute_pack(&format!("frame_{exact_key}"), body, crate::parallax::Priority::High, opts).await {
+        Ok(pack) => {
+            let mut res = Response::new(Body::from(pack));
+            let h = res.headers_mut();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+    }
+}
+
+/// Builds a `200 OK` immutable `.anlp` binary pack response.
+fn pack_immutable_response(pack: Bytes) -> Response {
+    let mut res = Response::new(Body::from(pack));
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=2592000, immutable"));
+    res
+}
+
+/// Builds a `200 OK` immutable PNG response.
+fn png_immutable_response(png: Bytes) -> Response {
+    let mut res = Response::new(Body::from(png));
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=604800, immutable"));
+    res
+}
+
+/// Builds a `204 No Content` response that is never cached by the browser.
+fn no_content_no_store() -> Response {
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 /// Returns `Err(404)` unless `token` matches the server secret.
@@ -281,4 +490,6 @@ mod tests {
         let r = reqwest::Client::new().get(&s.stream_url).header("Origin", "http://tauri.localhost").send().await.expect("get");
         assert_eq!(r.headers().get("access-control-allow-origin").and_then(|v| v.to_str().ok()), Some("*"));
     }
+
+
 }

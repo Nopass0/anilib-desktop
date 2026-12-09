@@ -1,6 +1,7 @@
 //! HTTP client for `api.cdnlibs.org`: headers, auth, caching, adaptive throttling, retries,
 //! automatic token refresh and error mapping.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::cache::ResponseCache;
+use super::cache::{CacheLookup, ResponseCache};
 use super::limiter::{backoff_delay, AdaptiveLimiter, LimiterConfig};
 use super::query::Query;
 use crate::auth::{now_ms, Token, TokenStore, OAUTH_CLIENT_ID};
@@ -17,7 +18,7 @@ use crate::error::{AppError, AppResult};
 /// Default API root.
 pub const API_BASE: &str = "https://api.cdnlibs.org/api";
 /// Website origin used for `Origin`/`Referer`.
-pub const SITE_URL: &str = "https://v4.animelib.org";
+pub const SITE_URL: &str = "https://v5.animelib.org";
 /// `Site-Id` of the anime site.
 pub const SITE_ID: &str = "5";
 /// One stable, realistic desktop User-Agent (the anti-bot proxy rejects empty/unknown ones).
@@ -74,40 +75,59 @@ pub struct Envelope<T> {
     pub links: Option<Value>,
 }
 
-/// Shared API client (wrap in `Arc`).
-#[derive(Debug)]
+/// Threshold above which JSON payloads are parsed on Tokio's blocking thread pool.
+const PARALLEL_JSON_THRESHOLD: usize = 16 * 1024;
+
+/// Parses an API JSON body, offloading large responses onto the blocking worker pool.
+async fn parse_envelope<T: DeserializeOwned + Send + 'static>(path: &str, body: Arc<str>) -> AppResult<Envelope<T>> {
+    if body.len() >= PARALLEL_JSON_THRESHOLD {
+        let p = path.to_owned();
+        tokio::task::spawn_blocking(move || serde_json::from_str::<Envelope<T>>(&body).map_err(|e| AppError::Parse(format!("{p}: {e}"))))
+            .await
+            .map_err(|e| AppError::Other(format!("ошибка многопоточного разбора JSON: {e}")))?
+    } else {
+        serde_json::from_str::<Envelope<T>>(&body).map_err(|e| AppError::Parse(format!("{path}: {e}")))
+    }
+}
+
+/// Shared API client (cheap to clone via internal `Arc`).
+#[derive(Debug, Clone)]
 pub struct ApiClient {
     http: reqwest::Client,
-    cfg: ApiConfig,
-    limiter: AdaptiveLimiter,
-    cache: ResponseCache,
+    cfg: Arc<ApiConfig>,
+    limiter: Arc<AdaptiveLimiter>,
+    cache: Arc<ResponseCache>,
     tokens: Arc<TokenStore>,
-    refresh_lock: tokio::sync::Mutex<()>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ApiClient {
-    /// Creates a client.
-    ///
-    /// # Arguments
-    /// * `cfg` – endpoints and limits.
-    /// * `tokens` – token store shared with the auth commands.
-    ///
-    /// # Errors
-    /// [`AppError::Network`] if the TLS backend cannot be initialised.
+    /// Creates an in-memory cached client.
     pub fn new(cfg: ApiConfig, tokens: Arc<TokenStore>) -> AppResult<Self> {
+        Self::new_with_cache_dir(cfg, tokens, None)
+    }
+
+    /// Creates a client with optional persistent disk SWR cache in `disk_cache`.
+    pub fn new_with_cache_dir(cfg: ApiConfig, tokens: Arc<TokenStore>, disk_cache: Option<PathBuf>) -> AppResult<Self> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(cfg.timeout)
-            .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(8)
+            .connect_timeout(Duration::from_secs(6))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(16)
+            .pool_idle_timeout(Duration::from_secs(90))
             .build()?;
+        let cache = match disk_cache {
+            Some(dir) => ResponseCache::with_disk_cache(512, dir),
+            None => ResponseCache::new(512),
+        };
         Ok(Self {
-            limiter: AdaptiveLimiter::new(cfg.limiter),
-            cache: ResponseCache::new(512),
+            limiter: Arc::new(AdaptiveLimiter::new(cfg.limiter)),
+            cache: Arc::new(cache),
             http,
-            cfg,
+            cfg: Arc::new(cfg),
             tokens,
-            refresh_lock: tokio::sync::Mutex::new(()),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -152,7 +172,7 @@ impl ApiClient {
     ///
     /// # Errors
     /// Any [`AppError`] from the transport, or [`AppError::Parse`] when the shape does not match.
-    pub async fn get<T: DeserializeOwned>(&self, path: &str, query: &Query, policy: CachePolicy) -> AppResult<Envelope<T>> {
+    pub async fn get<T: DeserializeOwned + Send + 'static>(&self, path: &str, query: &Query, policy: CachePolicy) -> AppResult<Envelope<T>> {
         let url = self.url(path, query);
         // Authorised responses differ per user, so the key includes a token fingerprint.
         let key = format!("{}#{}", url, self.tokens.get().map(|t| t.access_token.len()).unwrap_or(0));
@@ -160,8 +180,28 @@ impl ApiClient {
             CachePolicy::NoStore => Duration::ZERO,
             CachePolicy::Ttl(d) => d,
         };
+        if !ttl.is_zero() {
+            match self.cache.lookup_swr(&key, Duration::from_secs(24 * 3600)).await {
+                CacheLookup::Fresh(body) => return parse_envelope(path, body).await,
+                CacheLookup::Stale(body) => {
+                    if let Some(guard) = self.cache.try_begin_revalidate(&key) {
+                        let bg = self.clone();
+                        let bg_key = key.clone();
+                        let bg_url = url.clone();
+                        tokio::spawn(async move {
+                            let _g = guard;
+                            if let Ok(fresh) = bg.send(Method::GET, &bg_url, None).await {
+                                bg.cache.put(&bg_key, Arc::from(fresh), ttl);
+                            }
+                        });
+                    }
+                    return parse_envelope(path, body).await;
+                }
+                CacheLookup::Miss => {}
+            }
+        }
         let body = self.cache.get_or_fetch(&key, ttl, || async { self.send(Method::GET, &url, None).await.map(Arc::from) }).await?;
-        serde_json::from_str::<Envelope<T>>(&body).map_err(|e| AppError::Parse(format!("{path}: {e}")))
+        parse_envelope(path, body).await
     }
 
     /// Sends a JSON mutation (POST/PUT/DELETE) and returns the raw JSON response.

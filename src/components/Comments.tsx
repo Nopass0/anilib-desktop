@@ -10,8 +10,15 @@ import { timeAgo } from "../lib/format";
 import { ipc } from "../lib/ipc";
 import type { Comment } from "../lib/types";
 import { useContextMenu } from "../state/contextMenu";
-import { Img } from "./Img";
 import { EmptyState, Segmented, Skeleton } from "./ui";
+
+const AVATAR_TONES = ["#6b7cff", "#a36bff", "#ff6ea9", "#3ac6c9", "#f5a254", "#66c989"] as const;
+
+function avatarColor(name: string): string {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
+  return AVATAR_TONES[Math.abs(h) % AVATAR_TONES.length] ?? AVATAR_TONES[0];
+}
 
 /**
  * Converts comment HTML into plain text (paragraphs/line breaks preserved, tags removed).
@@ -48,6 +55,8 @@ export function groupReplies(replies: readonly Comment[]): Map<number, Comment[]
 function CommentItem({ c, reply = false }: { c: Comment; reply?: boolean }): ReactNode {
   const text = useMemo(() => htmlToText(c.comment), [c.comment]);
   const ctx = useContextMenu();
+  const username = c.user?.username ?? "Пользователь";
+  const initial = (username.trim().charAt(0) || "П").toUpperCase();
   return (
     <div
       className={`comment ${reply ? "reply" : ""}`}
@@ -56,7 +65,9 @@ function CommentItem({ c, reply = false }: { c: Comment; reply?: boolean }): Rea
         ...(c.user ? [{ label: `Копировать ник «${c.user.username}»`, icon: "user" as const, run: () => ctx.copy(c.user?.username ?? "") }] : []),
       ])}
     >
-      <Img src={c.user?.avatar?.url} className="comment-avatar" />
+      <span className="comment-avatar avatar-initial" style={{ background: avatarColor(username) }} aria-hidden>
+        {initial}
+      </span>
       <div className="comment-body">
         <div className="comment-head">
           <b>{c.user?.username ?? "Пользователь"}</b>
@@ -101,20 +112,37 @@ export interface CommentsProps {
   postType: "anime" | "episodes";
   /** Empty-state text. */
   emptyText?: string;
+  /** Defer fetching comments until the user clicks "Показать комментарии". */
+  lazy?: boolean;
 }
 
 /**
  * Comments component.
  * @param props Component props.
  */
-export function Comments({ postId, postType, emptyText = "Комментариев пока нет" }: CommentsProps): ReactNode {
+export function Comments({ postId, postType, emptyText = "Комментариев пока нет", lazy = true }: CommentsProps): ReactNode {
+  const [opened, setOpened] = useState(!lazy);
   const [sort, setSort] = useState<"best" | "new">("best");
   const q = useInfiniteQuery({
     queryKey: ["comments", postType, postId, sort],
     queryFn: ({ pageParam }) => ipc.comments(postId, postType, pageParam, sort),
     initialPageParam: 1,
     getNextPageParam: (last) => (last.hasNext ? last.page + 1 : undefined),
+    enabled: opened,
+    staleTime: 5 * 60_000,
   });
+  if (!opened) {
+    return (
+      <div className="row" style={{ gap: 10 }}>
+        <button type="button" className="btn sm" onClick={() => setOpened(true)}>
+          <MessageSquare size={14} /> Показать комментарии
+        </button>
+        <span className="dim" style={{ fontSize: 12 }}>
+          Загрузка по требованию ускоряет открытие страницы
+        </span>
+      </div>
+    );
+  }
   const pages = q.data?.pages ?? [];
   const roots = pages.flatMap((p) => p.root);
   const replies = groupReplies(pages.flatMap((p) => p.replies));

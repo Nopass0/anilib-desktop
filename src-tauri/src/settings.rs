@@ -19,20 +19,14 @@ pub type Theme = String;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OcrSettings {
-    /// Recognisers to run.
     pub langs: Vec<OcrLang>,
-    /// Interval between frames in ms.
     pub interval_ms: u32,
-    /// Fraction of the frame bottom to ignore (burned-in subtitles).
     pub ignore_bottom: f32,
-    /// Translate recognised text automatically.
     pub auto_translate: bool,
-    /// Max frame width sent to OCR (larger → more accurate, slower).
     pub max_width: u32,
 }
 
 impl Default for OcrSettings {
-    /// Japanese + English, every 900 ms, ignore bottom 15 %, translate, 1600 px.
     fn default() -> Self {
         Self { langs: vec![OcrLang::Ja, OcrLang::En], interval_ms: 900, ignore_bottom: 0.15, auto_translate: true, max_width: 1600 }
     }
@@ -42,48 +36,28 @@ impl Default for OcrSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VideoFilter {
-    /// Master switch.
     pub enabled: bool,
-    /// Preset id (off, night, cinema, vivid, soft, custom).
     pub preset: String,
-    /// -1..1.
     pub brightness: f32,
-    /// -1..1.
     pub contrast: f32,
-    /// -1..1.
     pub saturation: f32,
-    /// 0.5..2 (1 = neutral).
     pub gamma: f32,
-    /// -1..1 colour temperature (negative = cooler, positive = warmer).
     pub warmth: f32,
-    /// -1..1 tint (negative = green, positive = magenta).
     pub tint: f32,
-    /// -1..1 hue rotation (±180°).
     pub hue: f32,
-    /// -1..1 shadows (lift / deepen dark areas).
     pub shadows: f32,
-    /// 0..1 black-and-white mix.
     pub mono: f32,
-    /// 0..1 sepia toning.
     pub sepia: f32,
-    /// 0..1 faded "matte" blacks.
     pub fade: f32,
-    /// 0..1 vignette (darker corners).
     pub vignette: f32,
-    /// 0..1 animated film grain.
     pub grain: f32,
-    /// 0..1 soft compression of bright/white areas.
     pub highlights: f32,
-    /// 0..1 adaptive tone: extra highlight/blue reduction on bright frames.
     pub adaptive: f32,
-    /// 0..1 sharpening.
     pub sharpness: f32,
-    /// Switch to the night preset automatically from 21:00 to 7:00.
     pub auto_night: bool,
 }
 
 impl Default for VideoFilter {
-    /// Neutral picture, auto night on.
     fn default() -> Self {
         Self { enabled: false, preset: "off".into(), brightness: 0.0, contrast: 0.0, saturation: 0.0, gamma: 1.0, warmth: 0.0, tint: 0.0, hue: 0.0, shadows: 0.0, mono: 0.0, sepia: 0.0, fade: 0.0, vignette: 0.0, grain: 0.0, highlights: 0.0, adaptive: 0.0, sharpness: 0.0, auto_night: true }
     }
@@ -93,22 +67,15 @@ impl Default for VideoFilter {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AudioSettings {
-    /// Master switch for the processing chain.
     pub enabled: bool,
-    /// EQ preset id.
     pub preset: String,
-    /// 10 band gains in dB (31 Hz … 16 kHz).
     pub gains: Vec<f32>,
-    /// Stereo width 0 (mono) … 1 (original) … 2 (very wide).
     pub stereo_width: f32,
-    /// Loudness normalisation (compressor + make-up gain).
     pub normalize: bool,
-    /// Extra gain in dB (0..12).
     pub boost: f32,
 }
 
 impl Default for AudioSettings {
-    /// Flat EQ, original stereo, normalisation off.
     fn default() -> Self {
         Self { enabled: false, preset: "flat".into(), gains: vec![0.0; 10], stereo_width: 1.0, normalize: false, boost: 0.0 }
     }
@@ -118,34 +85,21 @@ impl Default for AudioSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SubtitleStyle {
-    /// Show subtitles when the episode has them.
     pub enabled: bool,
-    /// Size as a fraction of the picture height (0.03..0.09).
     pub size: f32,
-    /// `bottom` or `top`.
     pub position: String,
-    /// Distance from the edge, fraction of the height.
     pub margin: f32,
-    /// Background: `none`, `shadow`, `box`, `glass`.
     pub background: String,
-    /// Text colour.
     pub color: String,
-    /// Colour of the currently spoken word (karaoke).
     pub highlight: String,
-    /// Appearance animation: `none`, `fade`, `pop`, `slide`, `blur`.
     pub animation: String,
-    /// Highlight the current word.
     pub karaoke: bool,
-    /// YouTube-style progressive reveal: words appear as they are spoken (with the current one highlighted).
     pub reveal: bool,
-    /// Font weight 400..900.
     pub weight: u32,
-    /// Timing correction in seconds (+ later, − earlier).
     pub offset: f32,
 }
 
 impl Default for SubtitleStyle {
-    /// Clean bold white subtitles with a soft shadow, fade-in, karaoke highlight.
     fn default() -> Self {
         Self {
             enabled: true,
@@ -168,28 +122,106 @@ impl Default for SubtitleStyle {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipSettings {
-    /// Clips folder (default: `<Videos>/AniLib/Клипы`).
     pub dir: Option<String>,
-    /// Output height (width = height × 9/16): 1280, 1920, 2560.
     pub height: u32,
-    /// Frames per second (30 or 60).
     pub fps: u32,
-    /// Video bitrate in Mbit/s.
     pub bitrate: u32,
-    /// Title/episode/team caption on the clip.
     pub watermark: bool,
-    /// Burn subtitles into clips.
     pub subtitles: bool,
-    /// Transition at start/end: `none`, `fade`, `zoom`, `blur`.
     pub transition: String,
-    /// Blurred background fill behind the crop (for letterboxing).
     pub blur_fill: bool,
 }
 
 impl Default for ClipSettings {
-    /// 1080×1920 at 60 fps, 14 Mbit/s, captions and subtitles on, fade transitions.
     fn default() -> Self {
         Self { dir: None, height: 1920, fps: 60, bitrate: 14, watermark: true, subtitles: true, transition: "fade".into(), blur_fill: true }
+    }
+}
+
+/// 3D parallax effect on covers, episode previews and paused video frames.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ParallaxSettings {
+    /// Enable 3D parallax on covers.
+    pub enabled: bool,
+    /// Multiplier 0..1 for the shift amplitude (0 = off, 1 = full).
+    pub intensity: f32,
+    /// Base shift in CSS pixels at intensity 1.
+    pub shift: f32,
+    /// Use neural depth + anime disocclusion background inpainting (true) or lightweight studio relief (false).
+    pub use_depth: bool,
+    /// Enable 3D parallax on episode preview thumbnails (`TitlePage` & `WatchPage`).
+    pub episode_thumbs: bool,
+    /// Enable live 3D parallax on the current frame when an episode is paused.
+    pub paused_video: bool,
+    /// Upscale low-res anime covers & previews (`Real-ESRGAN AnimeVideo-v3` + GPU bicubic/CAS).
+    pub upscale: bool,
+    /// Prefer GPU execution first, falling back automatically to multi-threaded CPU.
+    pub prefer_gpu: bool,
+    /// 3D rendering mode: `"moge3d"` (1: MoGe-2 metric 3D point cloud), `"gsplat3d"` (2: Flash3D multi-layer 3DGS),
+    /// `"figure3d"` (3: TripoSR anime 3D character figure), `"combo3d"` (4: MoGe-2 + 3DGS + anime normal rim-light),
+    /// or `"parallax2d"` (classic 2.5D multi-layer ray-march).
+    pub render_mode: String,
+    /// Spring tension / elasticity (`0.0` = soft plush float, `1.0` = taut snappy elastic response).
+    pub tension: f32,
+    /// Let the AI Scene Decision Engine automatically tailor per-image visual effects & spring tension.
+    pub auto_effects: bool,
+    /// Smooth ambient 3D breathing & gentle orbital drift even when the mouse is idle/absent.
+    pub auto_motion: bool,
+}
+
+impl Default for ParallaxSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            intensity: 0.6,
+            shift: 18.0,
+            use_depth: true,
+            episode_thumbs: true,
+            paused_video: true,
+            upscale: true,
+            prefer_gpu: true,
+            render_mode: "moge3d".into(),
+            tension: 0.55,
+            auto_effects: true,
+            auto_motion: true,
+        }
+    }
+}
+
+/// D3-Omni smart adaptive viewer features powered by real-time scene analysis.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct D3SmartSettings {
+    /// Boost anime line crispness & color punch dynamically during high-motion sakuga cuts.
+    pub action_boost: bool,
+    /// Soften harsh white-screen/strobe flashes automatically for viewing comfort.
+    pub flash_guard: bool,
+    /// Synchronize subtle ambient backdrop glow around the player with dominant scene colors.
+    pub ambilight: bool,
+}
+
+impl Default for D3SmartSettings {
+    fn default() -> Self {
+        Self { action_boost: true, flash_guard: true, ambilight: true }
+    }
+}
+
+/// Experimental GPU Sakuga Engine: real-time motion-compensated frame interpolation + Anime4K/FSR upscaling.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SakugaSettings {
+    /// Master opt-in switch (off by default as an experimental GPU video pipeline).
+    pub enabled: bool,
+    /// Motion-compensated intermediate frame synthesis strength (`0.0` = off, `1.0` = full display-rate smoothing).
+    pub interpolation: f32,
+    /// Anime4K neural line-reconstruction + FSR EASU/RCAS spatial upscaling strength (`0.0..=1.0`).
+    pub upscale: f32,
+}
+
+impl Default for SakugaSettings {
+    fn default() -> Self {
+        Self { enabled: false, interpolation: 0.65, upscale: 0.70 }
     }
 }
 
@@ -197,80 +229,52 @@ impl Default for ClipSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// Colour theme.
     pub theme: Theme,
-    /// Animated waves in the background.
     pub waves: bool,
-    /// Wave intensity 0..1.
     pub wave_intensity: f32,
-    /// Reduce UI animations.
     pub reduce_motion: bool,
-    /// Warm "night" filter on the video in eye-care theme.
     pub video_night_filter: bool,
-    /// Preferred quality (1080/720/480/360).
     pub preferred_quality: i64,
-    /// Preferred team name (remembered from the last choice).
     pub preferred_team: Option<String>,
-    /// Preferred translation type id (1 subtitles, 2 voice-over).
     pub preferred_translation: Option<i64>,
-    /// Autoplay the next episode.
     pub autoplay_next: bool,
-    /// How many next episodes to prefetch (0–3).
     pub prefetch_count: u8,
-    /// Prefetch always in max quality.
     pub prefetch_max_quality: bool,
-    /// Parallel connections per video.
     pub connections: u8,
-    /// Cache limit in GiB.
     pub cache_limit_gb: u32,
-    /// Downloads folder (default: `<Videos>/AniLib`).
     pub downloads_dir: Option<String>,
-    /// Seconds skipped by the "skip opening" button.
     pub skip_seconds: u32,
-    /// OCR.
     pub ocr: OcrSettings,
-    /// Translator.
     pub translator: TranslatorConfig,
-    /// Player picture filter.
     pub video_filter: VideoFilter,
-    /// Player audio processing.
     pub audio: AudioSettings,
-    /// Interface scale (0 = automatic by window width, otherwise 0.8..2).
     pub ui_scale: f32,
-    /// Poster size in grids: `s`, `m`, `l`, `xl`.
     pub card_size: String,
-    /// Page opened at start: `home`, `catalog`, `lists`.
     pub start_page: String,
-    /// Animation level: `full`, `reduced`, `none`.
     pub animations: String,
-    /// Seek step for arrows/J/L in seconds.
     pub seek_step: u32,
-    /// Skip the opening automatically (once per episode, after 5 s).
     pub auto_skip_opening: bool,
-    /// Show frame previews while hovering / dragging the seek bar.
     pub seek_preview: bool,
-    /// Delete cached videos not watched for this many days (0 = never).
     pub cache_max_age_days: u32,
-    /// Image cache limit in MiB.
     pub image_cache_mb: u32,
-    /// System notifications when downloads finish.
     pub notify_downloads: bool,
-    /// "Lights off": dim the app around the player.
     pub dim_opacity: f32,
-    /// Also dim other monitors in lights-off mode.
     pub dim_other_screens: bool,
-    /// Subtitle style.
     pub subtitles: SubtitleStyle,
-    /// Clip export.
     pub clips: ClipSettings,
-    /// Background effect: `auto` (by theme), `none`, `waves`, `particles`, `aurora`.
     pub effect: String,
-    /// Surface opacity of panels 0.6..1 (higher = more solid).
     pub surface_opacity: f32,
+    /// Parallax on the title cover.
+    pub parallax: ParallaxSettings,
+    /// Experimental GPU Sakuga Engine (frame interpolation + Anime4K/FSR video upscaling).
+    pub sakuga: SakugaSettings,
+    /// D3-Omni smart adaptive player enhancements (Action Boost, Flash Guard, Ambilight).
+    pub d3_smart: D3SmartSettings,
+    /// Whether the first-run onboarding wizard has been completed or skipped.
+    pub onboarding_completed: bool,
 }
 
 impl Default for Settings {
-    /// Sensible defaults for a first start.
     fn default() -> Self {
         Self {
             theme: "dark".into(),
@@ -308,6 +312,10 @@ impl Default for Settings {
             clips: ClipSettings::default(),
             effect: "auto".into(),
             surface_opacity: 0.86,
+            parallax: ParallaxSettings::default(),
+            sakuga: SakugaSettings::default(),
+            d3_smart: D3SmartSettings::default(),
+            onboarding_completed: false,
         }
     }
 }
@@ -360,6 +368,13 @@ impl Settings {
         c.height = c.height.clamp(720, 3840);
         c.fps = if c.fps >= 45 { 60 } else { 30 };
         c.bitrate = c.bitrate.clamp(2, 80);
+        let p = &mut self.parallax;
+        p.intensity = p.intensity.clamp(0.0, 1.0);
+        p.shift = p.shift.clamp(0.0, 80.0);
+        p.tension = p.tension.clamp(0.0, 1.0);
+        let sk = &mut self.sakuga;
+        sk.interpolation = sk.interpolation.clamp(0.0, 1.0);
+        sk.upscale = sk.upscale.clamp(0.0, 1.0);
         self
     }
 
@@ -386,27 +401,15 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// Loads settings (defaults when the file is missing or broken).
-    ///
-    /// # Arguments
-    /// * `path` – `settings.json`.
     pub fn load(path: &Path) -> Self {
         let value = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok()).unwrap_or_default().sanitized();
         Self { path: path.to_owned(), value: RwLock::new(value) }
     }
 
-    /// Current settings.
     pub fn get(&self) -> Settings {
         self.value.read().clone()
     }
 
-    /// Saves new settings.
-    ///
-    /// # Arguments
-    /// * `s` – settings from the UI (sanitised before storing).
-    ///
-    /// # Returns
-    /// The stored (sanitised) value.
     pub fn set(&self, s: Settings) -> AppResult<Settings> {
         let s = s.sanitized();
         if let Some(dir) = self.path.parent() {
@@ -431,6 +434,8 @@ mod tests {
         assert_eq!(s.ocr.interval_ms, 250);
         assert_eq!(s.ocr.langs, vec![OcrLang::Ja, OcrLang::En]);
         assert_eq!(s.translator.target_lang, "Russian");
+        assert!(s.parallax.enabled);
+        assert_eq!(s.parallax.intensity, 0.6);
     }
 
     #[test]
@@ -444,5 +449,12 @@ mod tests {
         let t = saved.media_tuning();
         assert_eq!((t.connections, t.readahead_chunks, t.prefetch_connections), (3, 6, 1));
         assert_eq!(t.max_age_days, 30);
+    }
+
+    #[test]
+    fn parallax_is_clamped() {
+        let s = Settings { parallax: ParallaxSettings { intensity: 5.0, shift: 999.0, ..ParallaxSettings::default() }, ..Settings::default() }.sanitized();
+        assert_eq!(s.parallax.intensity, 1.0);
+        assert_eq!(s.parallax.shift, 80.0);
     }
 }

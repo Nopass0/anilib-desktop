@@ -15,6 +15,7 @@ import { ArrowLeft, AudioLines, Bookmark, CloudOff, Mic, SlidersHorizontal, Scis
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Comments } from "../components/Comments";
+import { ParallaxCover } from "../components/ParallaxCover";
 import { EmptyState, RowSkeletons, Segmented, Skeleton } from "../components/ui";
 import { onBackend } from "../lib/events";
 import { episodeLabel, formatTime, titleName } from "../lib/format";
@@ -90,13 +91,21 @@ function TeamRow({ p, current, onPick }: { p: Player; current: boolean; onPick: 
  * @param props.thumb Thumbnail URL.
  * @param props.onPick Navigate.
  */
-function EpisodeRow({ ep, current, thumb, onPick }: { ep: Episode; current: boolean; thumb: string | undefined; onPick: () => void }): ReactNode {
+function EpisodeRow({ ep, current, thumb, parallaxOn, onPick }: { ep: Episode; current: boolean; thumb: string | undefined; parallaxOn: boolean; onPick: () => void }): ReactNode {
   return (
     <button className={`ep-row ${current ? "current" : ""}`} onClick={onPick} ref={(el) => {
       if (current) el?.scrollIntoView({ block: "nearest" });
     }}>
       <span className="ep-thumb">
-        {thumb ? <img src={thumb} alt="" loading="lazy" className="ep-thumb-img" /> : <span className="ep-thumb-num">{ep.number}</span>}
+        {thumb ? (
+          parallaxOn ? (
+            <ParallaxCover src={thumb} thumbEpisodeId={ep.id} className="ep-thumb-img" interactive="parent" />
+          ) : (
+            <img src={thumb} alt="" loading="lazy" className="ep-thumb-img" />
+          )
+        ) : (
+          <span className="ep-thumb-num">{ep.number}</span>
+        )}
       </span>
       <span className="ep-row-text">
         <b>Серия {ep.number}</b>
@@ -738,7 +747,14 @@ export default function WatchPage(): ReactNode {
             <div className="side-scroll">
               {episodes.isPending && <RowSkeletons count={8} h={54} />}
               {sorted.map((ep) => (
-                <EpisodeRow key={ep.id} ep={ep} current={ep.id === episodeId} thumb={thumbs.get(ep.id)} onPick={() => goTo(ep.id)} />
+                <EpisodeRow
+                  key={ep.id}
+                  ep={ep}
+                  current={ep.id === episodeId}
+                  thumb={thumbs.get(ep.id)}
+                  parallaxOn={settings.parallax.enabled && settings.parallax.episodeThumbs}
+                  onPick={() => goTo(ep.id)}
+                />
               ))}
             </div>
           )}

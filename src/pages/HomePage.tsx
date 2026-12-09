@@ -97,7 +97,7 @@ function FeedItem({ item, filter, index }: { item: AnimeSummary; filter: FeedFil
         "sep",
         { label: "Копировать название", icon: "copy", run: () => ctx.copy(titleName(item)) },
       ], titleName(item))}>
-      <Img src={item.cover?.default} className="feed-cover" />
+      <Img src={item.cover?.thumbnail || item.cover?.md || item.cover?.default} className="feed-cover" priority="low" />
       <div style={{ minWidth: 0 }}>
         <div className="row" style={{ gap: 8 }}>
           <div style={{ fontWeight: 650, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{titleName(item)}</div>
@@ -154,8 +154,8 @@ export default function HomePage(): ReactNode {
         .filter((x): x is { item: AnimeSummary; ep: Episode } => !!x.ep),
     [items],
   );
-  const ongoing = useQuery({ queryKey: ["catalog-row", "ongoing"], queryFn: () => ipc.catalog({ status: [1], sortBy: "rating_score", sortType: "desc" }), staleTime: 30 * 60_000 });
-  const top = useQuery({ queryKey: ["catalog-row", "top"], queryFn: () => ipc.catalog({ sortBy: "rate_avg", sortType: "desc", votesMin: 2000 }), staleTime: 60 * 60_000 });
+  const ongoing = useQuery({ queryKey: ["catalog-row", "ongoing"], queryFn: () => ipc.catalog({ status: [1], sortBy: "rating_score", sortType: "desc" }), enabled: !!feed.data, staleTime: 30 * 60_000 });
+  const top = useQuery({ queryKey: ["catalog-row", "top"], queryFn: () => ipc.catalog({ sortBy: "rate_avg", sortType: "desc", votesMin: 2000 }), enabled: !!feed.data, staleTime: 60 * 60_000 });
   const clips = useQuery({ queryKey: ["clips", "home"], queryFn: () => ipc.clipsList(null) });
 
   return (

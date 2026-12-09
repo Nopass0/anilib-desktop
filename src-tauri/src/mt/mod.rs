@@ -50,26 +50,17 @@ struct MarianJson {
     share_encoder_decoder_embeddings: bool,
 }
 
-/// Default for `max_position_embeddings`.
 fn d512() -> usize {
     512
 }
-/// Default activation.
 fn swish() -> String {
     "swish".into()
 }
-/// `true` default.
 fn yes() -> bool {
     true
 }
 
 /// Converts the JSON config into candle's [`Config`].
-///
-/// # Arguments
-/// * `raw` – `config.json` contents.
-///
-/// # Errors
-/// [`AppError::Translate`] for malformed configs or unknown activations.
 pub fn parse_config(raw: &str) -> AppResult<Config> {
     let j: MarianJson = serde_json::from_str(raw).map_err(|e| AppError::Translate(format!("config.json: {e}")))?;
     let activation = match j.activation_function.as_str() {
@@ -102,16 +93,8 @@ pub fn parse_config(raw: &str) -> AppResult<Config> {
 }
 
 /// Makes Xenova `tokenizer.json` files loadable by the `tokenizers` crate.
-///
-/// How it works: those files carry a `Precompiled` normalizer with `precompiled_charsmap: null`
-/// (the crate panics on it) — it is replaced by NFKC, which is what Marian's SentencePiece models
-/// use; legacy `Metaspace { add_prefix_space }` entries are converted to `prepend_scheme`.
-///
-/// # Arguments
-/// * `v` – parsed tokenizer JSON (modified in place).
 pub fn sanitize_tokenizer_json(v: &mut serde_json::Value) {
     use serde_json::{json, Value};
-    /// Fixes one Metaspace object.
     fn fix_metaspace(node: &mut Value) {
         if node.get("type").and_then(Value::as_str) != Some("Metaspace") {
             return;
@@ -122,7 +105,6 @@ pub fn sanitize_tokenizer_json(v: &mut serde_json::Value) {
             obj.entry("split").or_insert(json!(true));
         }
     }
-    /// Walks a (possibly nested Sequence) pre-tokenizer/decoder.
     fn walk(node: &mut Value) {
         fix_metaspace(node);
         for key in ["pretokenizers", "decoders"] {
@@ -146,20 +128,15 @@ pub fn sanitize_tokenizer_json(v: &mut serde_json::Value) {
 }
 
 /// Loads a tokenizer file, repairing known incompatibilities first.
-///
-/// # Errors
-/// [`AppError::Translate`] for unreadable or invalid files.
 pub fn load_tokenizer(path: &Path) -> AppResult<Tokenizer> {
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|e| AppError::Translate(format!("tokenizer.json: {e}")))?;
     sanitize_tokenizer_json(&mut v);
     let text = serde_json::to_string(&v)?;
-    // The crate may panic on unexpected shapes; never let that kill the worker.
     std::panic::catch_unwind(|| text.parse::<Tokenizer>())
         .map_err(|_| AppError::Translate("tokenizer.json: несовместимый формат".into()))?
         .map_err(|e| AppError::Translate(format!("tokenizer.json: {e}")))
 }
 
-/// A loaded model with its tokenizer.
 struct Loaded {
     model: MTModel,
     tokenizer: Tokenizer,
@@ -167,23 +144,16 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// Loads a model directory.
     fn load(dir: &Path) -> AppResult<Self> {
         let err = |e: &dyn std::fmt::Display| AppError::Translate(e.to_string());
         let cfg = parse_config(&std::fs::read_to_string(dir.join("config.json"))?)?;
         let tokenizer = load_tokenizer(&dir.join("tokenizer.json"))?;
-        // Legacy checkpoints are converted to safetensors once, then memory-mapped on every start.
         let st = legacy_pth::ensure_safetensors(dir)?;
-        // SAFETY: the file is written atomically by us and not modified while mapped.
         let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[st], DType::F32, &Device::Cpu) }.map_err(|e| err(&e))?;
         let model = MTModel::new(&cfg, vb).map_err(|e| err(&e))?;
         Ok(Self { model, tokenizer, cfg })
     }
 
-    /// Greedy decoding of one text.
-    ///
-    /// How it works: encode the source once, then feed the decoder one token at a time using the
-    /// KV cache, picking the most likely token, with a light repetition penalty, until EOS.
     fn translate(&mut self, text: &str) -> AppResult<String> {
         let err = |e: &dyn std::fmt::Display| AppError::Translate(e.to_string());
         let enc = self.tokenizer.encode(text, true).map_err(|e| err(&e))?;
@@ -203,7 +173,6 @@ impl Loaded {
             let logits = self.model.decode(&inp, &encoded, start).map_err(|e| err(&e))?;
             let logits = logits.squeeze(0).and_then(|l| l.get(l.dim(0)? - 1)).map_err(|e| err(&e))?;
             let mut scores: Vec<f32> = logits.to_vec1().map_err(|e| err(&e))?;
-            // Never emit padding; discourage loops.
             if let Some(s) = scores.get_mut(self.cfg.pad_token_id as usize) {
                 *s = f32::NEG_INFINITY;
             }
@@ -229,7 +198,7 @@ pub fn argmax(v: &[f32]) -> u32 {
     v.iter().enumerate().fold((0usize, f32::NEG_INFINITY), |best, (i, &x)| if x > best.1 { (i, x) } else { best }).0 as u32
 }
 
-/// Normalises decoder output: trims, removes the SentencePiece marker and doubled spaces.
+/// Normalises decoder output.
 pub fn clean_output(s: &str) -> String {
     s.replace('▁', " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -239,7 +208,6 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
 }
 
-/// Job for the translation thread.
 struct Job {
     texts: Vec<String>,
     source: String,
@@ -254,9 +222,6 @@ pub struct BuiltinTranslator {
 
 impl BuiltinTranslator {
     /// Spawns the worker; models are loaded lazily on first use.
-    ///
-    /// # Arguments
-    /// * `root` – models root directory.
     pub fn spawn(root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let worker_root = root.clone();
@@ -265,7 +230,6 @@ impl BuiltinTranslator {
             .spawn(move || {
                 let mut loaded: HashMap<ModelId, Loaded> = HashMap::new();
                 while let Ok(job) = rx.recv() {
-                    // A panic inside candle/tokenizers must not kill the worker thread.
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(&worker_root, &mut loaded, &job.texts, &job.source)))
                         .unwrap_or_else(|_| {
                             loaded.clear();
@@ -283,15 +247,12 @@ impl BuiltinTranslator {
         &self.root
     }
 
-    /// Whether all required models are on disk.
+    /// Whether all required *translation* models are on disk (the depth model is optional).
     pub fn ready(&self) -> bool {
-        models::status(&self.root).iter().all(|m| m.installed)
+        models::translator_ready(&self.root)
     }
 
     /// Translates texts (`source` = `ja` or `en`) into Russian.
-    ///
-    /// # Errors
-    /// [`AppError::Translate`] if models are missing or inference fails.
     pub async fn translate(&self, texts: Vec<String>, source: &str) -> AppResult<Vec<String>> {
         let (reply, rx) = oneshot::channel();
         self.tx
@@ -301,7 +262,6 @@ impl BuiltinTranslator {
     }
 }
 
-/// Ensures a model is loaded and returns it.
 fn get<'a>(root: &Path, loaded: &'a mut HashMap<ModelId, Loaded>, id: ModelId) -> AppResult<&'a mut Loaded> {
     use std::collections::hash_map::Entry;
     match loaded.entry(id) {
@@ -316,7 +276,6 @@ fn get<'a>(root: &Path, loaded: &'a mut HashMap<ModelId, Loaded>, id: ModelId) -
     }
 }
 
-/// Translates a batch on the worker thread.
 fn run_job(root: &Path, loaded: &mut HashMap<ModelId, Loaded>, texts: &[String], source: &str) -> AppResult<Vec<String>> {
     let mut out = Vec::with_capacity(texts.len());
     for t in texts {

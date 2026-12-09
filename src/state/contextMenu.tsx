@@ -13,6 +13,7 @@ import {
   Trash2, Type, User, type LucideIcon,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 /** Icon names usable in menu items. */
 export type CtxIcon = "copy" | "cut" | "paste" | "select" | "open" | "play" | "pause" | "download" | "link" | "external" | "user" | "trash" | "bookmark" | "camera" | "folder" | "text" | "clock";
@@ -146,9 +147,23 @@ export function ContextMenuProvider({ children }: { children: ReactNode }): Reac
     const onCtx = (e: MouseEvent): void => {
       if (e.defaultPrevented) return;
       e.preventDefault();
+
       if (isEditable(e.target)) return open(e.clientX, e.clientY, editItems(e.target));
+
+      const items: CtxEntry[] = [];
       const sel = window.getSelection()?.toString().trim() ?? "";
-      if (sel) open(e.clientX, e.clientY, [{ label: "Копировать", icon: "copy", hint: "Ctrl+C", run: () => copyText(sel) }]);
+      if (sel) {
+        items.push({ label: "Копировать", icon: "copy", hint: "Ctrl+C", run: () => copyText(sel) }, "sep");
+      }
+      if (import.meta.env.DEV) {
+        items.push({
+          label: "Инструменты разработчика",
+          icon: "open",
+          hint: "F12",
+          run: () => void invoke("open_devtools"),
+        });
+      }
+      if (items.length) open(e.clientX, e.clientY, items);
     };
     document.addEventListener("contextmenu", onCtx);
     return () => document.removeEventListener("contextmenu", onCtx);

@@ -12,7 +12,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { windowControls, type WindowControls } from "../lib/window";
 import { useAuth } from "../state/auth";
 import { SearchBox } from "./SearchBox";
-import { Img } from "./Img";
 import { Logo } from "./Logo";
 import { ThemePicker } from "./ThemePicker";
 
@@ -81,7 +80,9 @@ export function TitleBar({ controls }: TitleBarProps): ReactNode {
         <ThemePicker />
         {user ? (
           <button className="btn ghost sm" onClick={() => nav("/lists")} title="Мои списки">
-            <Img src={user.avatar?.url} className="avatar" />
+            <span className="avatar avatar-initial" aria-hidden>
+              {(user.username.trim().charAt(0) || "А").toUpperCase()}
+            </span>
             <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis" }}>{user.username}</span>
           </button>
         ) : (

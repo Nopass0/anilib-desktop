@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/anilib-app-logo.svg" width="104" height="104" alt="Логотип из интерфейса AniLib Desktop" />
+  <img src="app-icon.svg" width="104" height="104" alt="Логотип из интерфейса AniLib Desktop" />
 </p>
 
 <h1 align="center">AniLib Desktop</h1>
@@ -33,7 +33,7 @@
 
 ## Быстрый старт
 
-Для настольной версии нужны Node.js с npm, Rust и системные зависимости [Tauri 2](https://v2.tauri.app/start/prerequisites/). На Windows понадобятся компоненты C++ для MSVC и WebView2.
+Для настольной версии нужны Node.js с npm, Bun, Rust и системные зависимости [Tauri 2](https://v2.tauri.app/start/prerequisites/). На Windows понадобятся компоненты C++ для MSVC и WebView2.
 
 ```sh
 git clone https://github.com/Nopass0/anilib-desktop.git
@@ -67,7 +67,7 @@ npm run app
 | `api/src/` | Отдельный типизированный клиент API AnimeLib на Bun и TypeScript |
 | `api/examples/` | Примеры и проверки для клиента API из корня |
 
-Для разработки отдельного клиента API из корня нужны Bun и его зависимости: `bun install --frozen-lockfile`, затем `bun run typecheck`. Например, поиск через CLI:
+[Документация клиента API](api/README.md). Из корня установите зависимости API командой `bun install --cwd api --frozen-lockfile` и проверьте типы через `bun run api:typecheck`. Например, поиск через CLI:
 
 ```sh
 bun run cli search "магия" --genres=Фэнтези --pages=1

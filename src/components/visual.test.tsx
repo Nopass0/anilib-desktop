@@ -61,7 +61,9 @@ describe("loaders and brand", () => {
     );
     const ids = [...container.querySelectorAll("linearGradient")].map((g) => g.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(container.querySelector("animateTransform")).toBeInTheDocument();
+    expect(ids).toHaveLength(2);
+    expect(container.querySelectorAll('linearGradient animate[attributeName="stop-color"]')).toHaveLength(12);
+    expect(container.querySelectorAll('filter animate[attributeName="opacity"]')).toHaveLength(1);
   });
 });
 

@@ -16,7 +16,7 @@ export const DEFAULT_USER_AGENT =
 export interface HttpOptions {
   /** API root. Default `https://api.cdnlibs.org/api`. */
   baseUrl?: string;
-  /** Web site origin used for `Origin`/`Referer` and watch links. Default `https://v4.animelib.org`. */
+  /** Web site origin used for `Origin`/`Referer` and watch links. Default `https://v5.animelib.org`. */
   siteUrl?: string;
   /** `Site-Id` header. Default 5 (anime). */
   siteId?: number;
@@ -69,7 +69,7 @@ export class HttpClient {
   /** @param options Client configuration. */
   constructor(options: HttpOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "https://api.cdnlibs.org/api").replace(/\/$/, "");
-    this.siteUrl = (options.siteUrl ?? "https://v4.animelib.org").replace(/\/$/, "");
+    this.siteUrl = (options.siteUrl ?? "https://v5.animelib.org").replace(/\/$/, "");
     this.siteId = options.siteId ?? ANIME_SITE_ID;
     this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
     this.tokens = options.tokens ?? new TokenStore(null);

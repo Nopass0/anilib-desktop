@@ -218,8 +218,7 @@ svg.lucide {
 .titlebar {
   position: relative;
   z-index: 20;
-  display: grid;
-  grid-template-columns: 1fr minmax(280px, 600px) 1fr;
+  display: flex; /* было display: grid */
   align-items: center;
   gap: 12px;
   height: var(--titlebar-h);
@@ -251,8 +250,15 @@ svg.lucide {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
+  flex: 1; /* занимают равное свободное пространство */
+  flex-shrink: 0; /* запрещаем им сжиматься */
 }
+
+.tb-left > *,
+.tb-right > * {
+  flex-shrink: 0; /* кнопки внутри не сжимаются */
+}
+
 .tb-right {
   justify-content: flex-end;
 }
@@ -280,6 +286,7 @@ svg.lucide {
   margin-left: 8px;
 }
 .win-btn {
+    cursor: pointer;
   width: 44px;
   border: 0;
   background: transparent;
@@ -307,6 +314,9 @@ svg.lucide {
 /* ═══════════════════════════ search ═══════════════════════════ */
 .search {
   position: relative;
+  flex: 0 1 600px; /* базовая ширина 600px, может сжиматься */
+  min-width: 0;    /* разрешаем сжатие меньше контента */
+  overflow: hidden;
 }
 .search-box {
   display: flex;
@@ -856,7 +866,8 @@ textarea.input {
 .card:hover .card-cover::before {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
-.card:hover .card-cover .img-ready img {
+.card:hover .card-cover > .img-ready img,
+.card:hover .card-cover .parallax-cover:not(.is-active) .img-ready img {
   transform: scale(1.06);
 }
 .card-cover::after {
@@ -1734,4 +1745,707 @@ textarea.input {
     position: static;
     max-height: 520px;
   }
+}
+
+/*
+ * TitlePage — локальные стили страницы тайтла AniLib.
+ * Подключается из TitlePage.tsx.
+ */
+
+.title-page {
+  --title-border: rgba(255, 255, 255, .09);
+  --title-muted: rgba(238, 235, 243, .66);
+  min-width: 0;
+  width: 100%;
+  color: var(--text, #f4f1f7);
+}
+
+/* ===== Hero / обложка / описание ===== */
+
+.title-page .title-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(190px, 260px) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(22px, 3vw, 38px);
+  min-width: 0;
+  overflow: visible;
+  padding: clamp(18px, 2.6vw, 34px);
+  border: 1px solid var(--title-border);
+  border-radius: 24px;
+  background: linear-gradient(135deg, rgba(33, 28, 39, .94), rgba(22, 22, 27, .96));
+  box-shadow: 0 18px 55px rgba(0, 0, 0, .22);
+}
+
+.title-page .hero-bg {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  border-radius: inherit;
+  background-position: center 34%;
+  background-size: cover;
+  opacity: .25;
+  filter: blur(2px) saturate(.85);
+  transform: scale(1.015);
+}
+
+.title-page .title-hero::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    linear-gradient(90deg, rgba(20, 19, 24, .28), rgba(20, 19, 24, .88) 34%, rgba(20, 19, 24, .94)),
+    linear-gradient(0deg, rgba(20, 19, 24, .9), transparent 65%);
+  pointer-events: none;
+}
+
+.title-page .hero-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  height: auto;
+  min-width: 0;
+  object-fit: cover;
+  border-radius: 17px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, .38);
+  background: rgba(255, 255, 255, .04);
+}
+
+.title-page .hero-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 15px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.title-page .hero-info > .row {
+  min-width: 0;
+  align-items: center;
+  gap: 9px 12px;
+}
+
+.title-page .hero-title {
+  max-width: 100%;
+  margin: 0;
+  font-size: clamp(27px, 3.2vw, 42px);
+  line-height: 1.12;
+  letter-spacing: -.045em;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.title-page .hero-alt {
+  margin-top: -8px;
+  color: var(--title-muted);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.title-page .score {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.title-page .hero-info .muted,
+.title-page .hero-info .dim {
+  color: var(--title-muted);
+}
+
+.title-page .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: 100%;
+}
+
+.title-page .chip {
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 999px;
+  padding: 6px 11px;
+  color: rgba(255, 255, 255, .84);
+  background: rgba(255, 255, 255, .055);
+  font-size: 12px;
+  line-height: 1.2;
+  transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+
+.title-page .chip:hover {
+  background: rgba(255, 255, 255, .12);
+  border-color: rgba(255, 255, 255, .24);
+  transform: translateY(-1px);
+}
+
+/* ===== Кнопки действий в hero ===== */
+
+.title-page .hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.title-page .hero-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 11px;
+  white-space: nowrap;
+  transition:
+    transform .12s ease,
+    background .15s ease,
+    border-color .15s ease,
+    box-shadow .15s ease;
+}
+
+.title-page .hero-actions .btn:active {
+  transform: translateY(1px) scale(.98);
+}
+
+.title-page .hero-actions .btn.primary {
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--accent, #7c6cff) 35%, transparent);
+}
+
+.title-page .hero-actions .btn.primary:hover {
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent, #7c6cff) 45%, transparent);
+}
+
+.title-page .hero-actions .btn:not(.primary):not(.ghost):hover {
+  border-color: color-mix(in srgb, var(--accent, #7c6cff) 50%, transparent);
+  background: color-mix(in srgb, var(--accent, #7c6cff) 8%, transparent);
+}
+
+/* ===== ListMenu: кнопка + выпадающий список НАД блоком ===== */
+
+.title-page .list-menu {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.title-page .list-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  min-height: 38px;
+  max-width: min(260px, 100%);
+  padding: 0 14px;
+  border-radius: 11px;
+}
+
+.title-page .list-menu-btn .list-menu-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-page .list-menu-btn .list-menu-caret {
+  flex: none;
+  opacity: .55;
+  transition: opacity .18s ease, transform .18s ease;
+}
+
+.title-page .list-menu-btn:hover .list-menu-caret {
+  opacity: 1;
+}
+
+.title-page .list-menu-btn.in-list {
+  border-color: color-mix(in srgb, var(--fc, var(--accent)) 55%, transparent);
+  background: color-mix(in srgb, var(--fc, var(--accent)) 13%, transparent);
+  color: var(--fc, var(--accent));
+}
+
+.title-page .list-menu-btn.in-list:hover {
+  background: color-mix(in srgb, var(--fc, var(--accent)) 20%, transparent);
+}
+
+/*
+ * Панель привязана к .list-menu и открывается вверх.
+ * Если Menu в вашей реализации переносит содержимое в portal/body,
+ * позиционирование нужно перенести на portal-контейнер Menu.
+ */
+.title-page .list-menu .list-menu-panel {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  top: auto;
+  left: 0;
+  right: auto;
+  z-index: 120;
+  width: max-content;
+  min-width: 230px;
+  max-width: min(320px, calc(100vw - 36px));
+  max-height: min(390px, 70vh);
+  overflow: hidden;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent, #7c6cff) 25%, transparent);
+  border-radius: var(--r-lg, 14px);
+  background: color-mix(in srgb, var(--panel, #171a23) 88%, transparent);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .5), 0 4px 14px rgba(0, 0, 0, .35);
+  backdrop-filter: blur(20px) saturate(1.25);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  transform-origin: bottom left;
+  animation: list-menu-in .16s ease;
+}
+
+@keyframes list-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.title-page .list-menu-panel .menu-label {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  opacity: .55;
+}
+
+.title-page .list-menu-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.title-page .list-menu-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.title-page .list-menu-scroll::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: rgba(128, 128, 128, .25);
+}
+
+.title-page .list-menu-empty {
+  padding: 10px;
+  font-size: 13px;
+}
+
+.title-page .list-menu-panel .menu-item,
+.title-page .list-menu-panel button:not(.list-menu-btn) {
+  gap: 8px;
+  width: 100%;
+  border-radius: 10px;
+  transition: background .12s ease, color .12s ease;
+}
+
+.title-page .list-menu-panel .menu-item:hover,
+.title-page .list-menu-panel button:not(.list-menu-btn):hover {
+  background: color-mix(in srgb, var(--accent, #7c6cff) 12%, transparent);
+}
+
+.title-page .list-menu-panel .menu-item[aria-checked="true"],
+.title-page .list-menu-panel .menu-item.active {
+  color: var(--accent, #7c6cff);
+}
+
+.title-page .list-menu-panel .list-menu-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-page .list-menu-panel .list-menu-check {
+  flex: none;
+  color: var(--accent, #7c6cff);
+}
+
+.title-page .list-menu-panel .menu-sep {
+  height: 1px;
+  margin: 6px 4px;
+  background: rgba(255, 255, 255, .1);
+}
+
+/* ===== Прогресс загрузки сезона ===== */
+
+.title-page .season-bar {
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 14px;
+  background: rgba(0, 0, 0, .2);
+}
+
+.title-page .season-bar .row {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.title-page .season-bar .progress {
+  height: 6px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .1);
+}
+
+.title-page .season-bar .progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent, #e65b87);
+  transition: width .25s ease;
+}
+
+/* ===== Описание ===== */
+
+.title-page .desc {
+  width: 100%;
+  color: rgba(244, 241, 247, .78);
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.title-page .desc-toggle {
+  align-self: flex-start;
+  margin: -5px 0 0;
+}
+
+/* ===== Секции и список серий ===== */
+
+.title-page .section {
+  min-width: 0;
+  margin-top: clamp(28px, 4vw, 42px);
+}
+
+.title-page .section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+
+.title-page .h2 {
+  margin: 0;
+  font-size: clamp(19px, 2vw, 23px);
+  font-weight: 800;
+  letter-spacing: -.025em;
+}
+
+.title-page .ep-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+
+.title-page .ep-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, .035);
+  text-align: left;
+  transition: transform .18s ease, border-color .18s ease, background .18s ease;
+}
+
+.title-page .ep-tile:hover {
+  transform: translateY(-3px);
+  border-color: rgba(255, 255, 255, .2);
+  background: rgba(255, 255, 255, .065);
+}
+
+.title-page .ep-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(255, 255, 255, .08), rgba(0, 0, 0, .18));
+}
+
+.title-page .ep-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform .3s ease;
+}
+
+.title-page .ep-tile:hover .ep-thumb-img:not(.is-active) {
+  transform: scale(1.045);
+}
+
+.title-page .ep-thumb-num {
+  color: rgba(255, 255, 255, .78);
+  font-size: 25px;
+  font-weight: 800;
+}
+
+.title-page .ep-num-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  color: #fff;
+  background: rgba(0, 0, 0, .68);
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.title-page .ep-tile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 11px 12px;
+}
+
+.title-page .ep-tile-meta b {
+  font-size: 13px;
+}
+
+.title-page .ep-tile-meta .dim {
+  overflow: hidden;
+  color: var(--title-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-page .ep-tile .bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: var(--accent, #e65b87);
+}
+
+.title-page .ep-tile.watched {
+  border-color: rgba(80, 205, 145, .25);
+}
+
+/* ===== Связанные тайтлы / клипы / обсуждение ===== */
+
+.title-page .panel {
+  padding: clamp(16px, 2.5vw, 26px);
+  border: 1px solid var(--title-border);
+  border-radius: 18px;
+}
+
+.title-page .scroller {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding: 2px 2px 14px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+
+.title-page .scroller > * {
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+
+/* ===== Адаптивность ===== */
+
+@media (max-width: 760px) {
+  .title-page .title-hero {
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 16px;
+    padding: 16px;
+    border-radius: 18px;
+  }
+
+  .title-page .hero-cover {
+    position: sticky;
+    top: 12px;
+    border-radius: 12px;
+  }
+
+  .title-page .hero-info {
+    gap: 11px;
+  }
+
+  .title-page .hero-title {
+    font-size: clamp(21px, 5vw, 30px);
+  }
+
+  .title-page .hero-alt {
+    font-size: 12px;
+  }
+
+  .title-page .hero-info .row {
+    gap: 7px 9px;
+  }
+
+  .title-page .hero-actions {
+    gap: 7px;
+  }
+
+  .title-page .hero-actions .btn {
+    min-height: 39px;
+    height: 39px;
+    padding-inline: 11px;
+    font-size: 12px;
+  }
+
+  .title-page .desc {
+    font-size: 13px;
+    line-height: 1.65;
+  }
+
+  .title-page .ep-tiles {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+    gap: 11px;
+  }
+}
+
+@media (max-width: 480px) {
+  .title-page .title-hero {
+    grid-template-columns: 1fr;
+    gap: 15px;
+  }
+
+  .title-page .hero-cover {
+    position: static;
+    width: min(48%, 190px);
+    justify-self: center;
+  }
+
+  .title-page .hero-info {
+    width: 100%;
+  }
+
+  .title-page .hero-info > .row:first-child {
+    justify-content: flex-start;
+  }
+
+  .title-page .hero-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .title-page .list-menu {
+    flex: 1 1 auto;
+  }
+
+  .title-page .list-menu-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .title-page .list-menu .list-menu-panel {
+    left: auto;
+    right: 0;
+    transform-origin: bottom right;
+  }
+
+  .title-page .ep-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .title-page *,
+  .title-page *::before,
+  .title-page *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+/* ═══════════════════════════ 2.5D cover parallax ═══════════════════════════ */
+.parallax-cover {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  isolation: isolate;
+  --_shift: calc(var(--parallax-shift, 18px) * var(--parallax-intensity, 0.6));
+}
+.parallax-cover.fill {
+  position: absolute;
+  inset: 0;
+}
+.parallax-cover > .parallax-base {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.parallax-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 380ms var(--ease);
+  will-change: opacity;
+}
+.parallax-canvas.is-ready {
+  opacity: 1;
+}
+.parallax-fallback {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.parallax-layer {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  will-change: transform;
+}
+.parallax-layer.parallax-mid {
+  transform: translate3d(calc(var(--pc-x, 0) * var(--_shift) * 0.55), calc(var(--pc-y, 0) * var(--_shift) * 0.55), 0) scale(1.04);
+  mask-image: radial-gradient(ellipse 62% 68% at 50% 46%, #000 38%, transparent 86%);
+  -webkit-mask-image: radial-gradient(ellipse 62% 68% at 50% 46%, #000 38%, transparent 86%);
+}
+.parallax-layer.parallax-front {
+  transform: translate3d(calc(var(--pc-x, 0) * var(--_shift)), calc(var(--pc-y, 0) * var(--_shift)), 0) scale(1.06);
+  mask-image: radial-gradient(ellipse 42% 52% at 50% 44%, #000 22%, transparent 72%);
+  -webkit-mask-image: radial-gradient(ellipse 42% 52% at 50% 44%, #000 22%, transparent 72%);
+}
+html[data-motion="reduced"] .parallax-canvas,
+html[data-motion="reduced"] .parallax-fallback,
+html[data-motion="reduced"] .p-paused-parallax {
+  display: none;
+}
+.ep-thumb > .parallax-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.p-paused-parallax {
+  opacity: 0;
+  transition: opacity 260ms var(--ease);
+  pointer-events: none;
+}
+.p-paused-parallax.is-ready {
+  opacity: 1;
 }

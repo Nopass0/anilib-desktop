@@ -4,9 +4,9 @@
   "version": "0.2.0",
   "identifier": "org.anilib.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "bun run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "bun run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -28,7 +28,7 @@
     "security": {
       "csp": {
         "default-src": "'self' ipc: http://ipc.localhost",
-        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:* https://api.cdnlibs.org",
+        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:* https://api.cdnlibs.org https://*.hentaicdn.org https://hapi.hentaicdn.org https://cover.hentaicdn.org",
         "img-src": "'self' data: blob: https: http://127.0.0.1:*",
         "media-src": "'self' blob: http://127.0.0.1:* https:",
         "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",

@@ -1,75 +1,58 @@
 /**
  * TypeScript mirror of the Rust models (`src-tauri/src/api/models.rs` and friends).
- * Keep in sync: wire names (snake_case / camelCase mix) are preserved exactly.
  * @module types
  */
 
-/** Image set (cover / logo). */
 export interface Cover {
   thumbnail: string;
   default: string;
   md: string;
 }
 
-/** `{ id, label }` dictionary entry. */
 export interface LabeledId {
   id: number;
   label: string;
 }
 
-/** Aggregated rating. */
 export interface Rating {
-  /** Average 0–10 as string. */
   average: string;
   averageFormated: string;
   votes: number;
   votesFormated: string;
-  /** Current user's score (0 = not rated). */
   user: number;
 }
 
-/** Episode status. */
 export interface EpisodeStatus {
   id: string;
   label: string;
 }
 
-/** Dubbing / subtitle team. */
 export interface TeamRef {
   id: number;
   name: string;
   cover: Cover | null;
 }
 
-/** One own-CDN quality variant. */
 export interface VideoQuality {
-  /** Path relative to the video server root. */
   href: string;
-  /** 1080 / 720 / 480 / 360. */
   quality: number;
-  /** kbit/s. */
   bitrate: number;
 }
 
-/** Own-CDN video. */
 export interface VideoInfo {
   id: number;
   quality: VideoQuality[];
 }
 
-/** External subtitle file. */
 export interface Subtitle {
   id: number;
-  /** `vtt` | `ass`. */
   format: string;
   src: string;
 }
 
-/** Video source of an episode. */
 export interface Player {
   id: number;
   episode_id: number;
-  /** `Animelib` (direct mp4 via the Rust proxy) or `Kodik` (iframe). */
   player: string;
   translation_type: LabeledId | null;
   team: TeamRef | null;
@@ -81,7 +64,6 @@ export interface Player {
   views: number;
 }
 
-/** Episode. */
 export interface Episode {
   id: number;
   name: string;
@@ -94,19 +76,16 @@ export interface Episode {
   players: Player[] | null;
 }
 
-/** New episodes attached to a feed item. */
 export interface LatestItems {
   count: number;
   items: Episode[];
 }
 
-/** List item metadata. */
 export interface SummaryMetadata {
   latest_items: LatestItems | null;
   last_item: Episode | null;
 }
 
-/** Title in lists. */
 export interface AnimeSummary {
   id: number;
   name: string;
@@ -125,36 +104,30 @@ export interface AnimeSummary {
   metadata: SummaryMetadata | null;
 }
 
-/** Genre / tag reference. */
 export interface Taxon {
   id: number;
   name: string;
 }
 
-/** Studio / author. */
 export interface Participant {
   id: number;
   name: string;
   rus_name: string | null;
 }
 
-/** Planned episode. */
 export interface EpisodeSchedule {
   number: string;
   airing_at: string;
 }
 
-/** The user's bookmark of a title. */
 export interface UserBookmarkRef {
   id: number;
   status: number;
 }
 
-/** Full title page. */
 export interface AnimeDetails extends AnimeSummary {
   otherNames: string[];
   background: { url: string } | null;
-  /** Plain-text description. */
   description: string;
   genres: Taxon[];
   tags: Taxon[];
@@ -167,26 +140,22 @@ export interface AnimeDetails extends AnimeSummary {
   userBookmark: UserBookmarkRef | null;
 }
 
-/** Related title. */
 export interface RelatedEntry {
   related_type: LabeledId | null;
   media: AnimeSummary;
 }
 
-/** Similar title. */
 export interface SimilarEntry {
   similar: string;
   media: AnimeSummary;
 }
 
-/** Logged-in user. */
 export interface User {
   id: number;
   username: string;
   avatar: { url: string } | null;
 }
 
-/** Bookmark folder. */
 export interface BookmarkFolder {
   id: number;
   name: string;
@@ -196,7 +165,6 @@ export interface BookmarkFolder {
   site_ids: number[];
 }
 
-/** Title in a folder. */
 export interface Bookmark {
   id: number;
   media_id: number;
@@ -206,21 +174,18 @@ export interface Bookmark {
   media: AnimeSummary;
 }
 
-/** Dictionary entry. */
 export interface DictEntry {
   id: number;
   label: string;
   site_ids: number[];
 }
 
-/** Video server. */
 export interface VideoServer {
   id: string;
   label: string;
   url: string;
 }
 
-/** Dictionaries. */
 export interface Constants {
   genres: DictEntry[];
   tags: DictEntry[];
@@ -230,7 +195,6 @@ export interface Constants {
   videoServers: VideoServer[];
 }
 
-/** Page of results. */
 export interface Page<T> {
   items: T[];
   page: number;
@@ -238,10 +202,8 @@ export interface Page<T> {
   seed: string | null;
 }
 
-/** Catalog sort keys. */
 export type SortBy = "rating_score" | "rate_avg" | "views" | "episodes_count" | "releaseDate" | "last_episode_at" | "created_at" | "name" | "rus_name";
 
-/** Catalog filter (mirrors Rust `CatalogFilter`, all optional). */
 export interface CatalogFilter {
   q?: string;
   page?: number;
@@ -265,13 +227,9 @@ export interface CatalogFilter {
 
 // ───────────── settings ─────────────
 
-/** Colour theme. */
-/** Colour theme id (see `lib/themes.ts`). */
 export type Theme = string;
-/** OCR recogniser language. */
 export type OcrLang = "ja" | "en";
 
-/** OCR preferences. */
 export interface OcrSettings {
   langs: OcrLang[];
   intervalMs: number;
@@ -280,16 +238,62 @@ export interface OcrSettings {
   maxWidth: number;
 }
 
-/** Local translator settings. */
 export interface TranslatorConfig {
-  /** `builtin` (offline, inside the app) or `external` (OpenAI-compatible server). */
   engine: "builtin" | "external";
   endpoint: string;
   model: string;
   targetLang: string;
 }
 
-/** All settings. */
+export type ParallaxRenderMode = "moge3d" | "gsplat3d" | "figure3d" | "combo3d" | "scene3d" | "parallax2d";
+
+/** 3D parallax settings for covers, episode thumbnails and paused video frames. */
+export interface ParallaxSettings {
+  enabled: boolean;
+  /** 0..1 shift multiplier. */
+  intensity: number;
+  /** Base shift in CSS px at intensity 1. */
+  shift: number;
+  /** Use neural depth + multi-plateau 3D reconstruction (true) or studio relief (false). */
+  useDepth: boolean;
+  /** Enable 3D parallax on episode preview thumbnails. */
+  episodeThumbs: boolean;
+  /** Enable live 3D parallax on the current frame when an episode is paused. */
+  pausedVideo: boolean;
+  /** Upscale low-res anime covers & previews (`realesr-animevideov3` + GPU bicubic/CAS). */
+  upscale: boolean;
+  /** Prefer GPU execution first, falling back to multi-threaded CPU. */
+  preferGpu: boolean;
+  /** `"moge3d"`, `"gsplat3d"`, `"figure3d"`, `"combo3d"`, or `"parallax2d"`. */
+  renderMode: ParallaxRenderMode;
+  /** 0..1 spring tension / elasticity (`0` = soft plush float, `1` = snappy taut spring). */
+  tension: number;
+  /** Let the AI Decision Engine automatically tailor per-image multi-layer effects & tension. */
+  autoEffects: boolean;
+  /** Smooth ambient 3D breathing & gentle orbital drift even when the mouse is idle/absent. */
+  autoMotion: boolean;
+}
+
+/** Experimental GPU Sakuga Engine settings (real-time frame interpolation + Anime4K/FSR video upscaling). */
+export interface SakugaSettings {
+  /** Master opt-in switch (off by default as an experimental GPU feature). */
+  enabled: boolean;
+  /** 0..1 motion-compensated intermediate frame interpolation strength. */
+  interpolation: number;
+  /** 0..1 Anime4K neural line-thinning + FSR EASU/RCAS spatial upscaling strength. */
+  upscale: number;
+}
+
+/** D3-Omni smart adaptive viewer features powered by real-time scene analysis. */
+export interface D3SmartSettings {
+  /** Dynamically sharpen anime ink & motion energy during sakuga cuts. */
+  actionBoost: boolean;
+  /** Soften harsh strobe/white flashes automatically for comfort. */
+  flashGuard: boolean;
+  /** Sync subtle ambient glow around the player with scene palette. */
+  ambilight: boolean;
+}
+
 export interface Settings {
   theme: Theme;
   waves: boolean;
@@ -310,7 +314,6 @@ export interface Settings {
   translator: TranslatorConfig;
   videoFilter: VideoFilter;
   audio: AudioSettings;
-  /** 0 = automatic by window width. */
   uiScale: number;
   cardSize: "s" | "m" | "l" | "xl";
   startPage: "home" | "catalog" | "lists";
@@ -325,17 +328,21 @@ export interface Settings {
   dimOtherScreens: boolean;
   subtitles: SubtitleStyle;
   clips: ClipSettings;
-  /** Background effect: `auto` | `none` | `waves` | `particles` | `aurora`. */
   effect: string;
-  /** Panel opacity 0.5..1. */
   surfaceOpacity: number;
+  /** Parallax on the title cover. */
+  parallax: ParallaxSettings;
+  /** Experimental GPU Sakuga Engine (video frame interpolation + Anime4K/FSR upscaling). */
+  sakuga: SakugaSettings;
+  /** D3-Omni smart adaptive player enhancements (Action Boost, Flash Guard, Ambilight). */
+  d3Smart: D3SmartSettings;
+  /** Whether the first-run onboarding wizard has been completed or dismissed. */
+  onboardingCompleted: boolean;
 }
 
-/** Subtitle style (mirrors Rust `SubtitleStyle`). */
 export type { SubtitleStyle } from "./subtitles";
 import type { SubtitleStyle } from "./subtitles";
 
-/** Clip export preferences (mirrors Rust `ClipSettings`). */
 export interface ClipSettings {
   dir: string | null;
   height: number;
@@ -347,7 +354,6 @@ export interface ClipSettings {
   blurFill: boolean;
 }
 
-/** Metadata of a rendered clip. */
 export interface ClipMeta {
   animeId: number;
   slugUrl: string;
@@ -365,7 +371,6 @@ export interface ClipMeta {
   caption: string;
 }
 
-/** Saved clip. */
 export interface ClipRecord extends ClipMeta {
   id: string;
   path: string;
@@ -373,22 +378,17 @@ export interface ClipRecord extends ClipMeta {
   createdAt: number;
 }
 
-/** Player audio processing (mirrors Rust `AudioSettings`). */
 export interface AudioSettings {
   enabled: boolean;
   preset: string;
-  /** 10 band gains in dB. */
   gains: number[];
-  /** 0 mono … 1 original … 2 wide. */
   stereoWidth: number;
   normalize: boolean;
-  /** dB 0..12. */
   boost: number;
 }
 
 // ───────────── media ─────────────
 
-/** Result of opening a source. */
 export interface StreamInfo {
   assetId: string;
   streamUrl: string;
@@ -397,17 +397,14 @@ export interface StreamInfo {
   offline: boolean;
 }
 
-/** Progress of a chunked asset. */
 export interface AssetProgress {
   assetId: string;
   have: number;
   total: number;
-  /** Present spans as fractions `[start, end]`. */
   spans: Array<[number, number]>;
   role: "playback" | "prefetch" | "download";
 }
 
-/** Download request. */
 export interface DownloadRequest {
   url: string;
   animeId: number;
@@ -420,10 +417,8 @@ export interface DownloadRequest {
   quality: number;
 }
 
-/** Download lifecycle. */
 export type DownloadStatus = "queued" | "downloading" | "done" | "error" | "cancelled";
 
-/** Download entry. */
 export interface DownloadRecord extends DownloadRequest {
   id: string;
   status: DownloadStatus;
@@ -434,7 +429,6 @@ export interface DownloadRecord extends DownloadRequest {
   createdAt: number;
 }
 
-/** Cache usage. */
 export interface CacheUsage {
   bytes: number;
   files: number;
@@ -443,7 +437,6 @@ export interface CacheUsage {
 
 // ───────────── OCR / translation ─────────────
 
-/** Rectangle as fractions of the frame. */
 export interface OcrRect {
   x: number;
   y: number;
@@ -451,27 +444,21 @@ export interface OcrRect {
   h: number;
 }
 
-/** Recognised text block. */
 export interface OcrBlock {
   text: string;
   lang: OcrLang;
   rect: OcrRect;
-  /** Line height as a fraction of frame height. */
   lineHeight: number;
-  /** Estimated text colour. */
   color: string;
-  /** Estimated outline/background colour. */
   outline: string;
 }
 
-/** OCR result. */
 export interface OcrResult {
   blocks: OcrBlock[];
   unchanged: boolean;
   elapsedMs: number;
 }
 
-/** OCR availability. */
 export interface OcrStatus {
   supported: boolean;
   installed: string[];
@@ -479,7 +466,6 @@ export interface OcrStatus {
   english: boolean;
 }
 
-/** Translator health. */
 export interface TranslatorStatus {
   reachable: boolean;
   models: string[];
@@ -489,7 +475,6 @@ export interface TranslatorStatus {
 
 // ───────────── history ─────────────
 
-/** Watch progress of an episode. */
 export interface WatchEntry {
   animeId: number;
   slugUrl: string;
@@ -504,49 +489,30 @@ export interface WatchEntry {
 
 // ───────────── video filter / translation models / comments / checkpoints ─────────────
 
-/** Player picture filter (mirrors Rust `VideoFilter`). */
 export interface VideoFilter {
   enabled: boolean;
-  /** `off` | `night` | `cinema` | `vivid` | `soft` | `custom`. */
   preset: string;
-  /** −1..1. */
   brightness: number;
-  /** −1..1. */
   contrast: number;
-  /** −1..1. */
   saturation: number;
-  /** 0.5..2, 1 = neutral. */
   gamma: number;
-  /** −1..1 colour temperature (− cooler, + warmer). */
   warmth: number;
-  /** −1..1 tint (− green, + magenta). */
   tint: number;
-  /** −1..1 hue rotation (±180°). */
   hue: number;
-  /** −1..1 shadows lift / deepen. */
   shadows: number;
-  /** 0..1 black-and-white. */
   mono: number;
-  /** 0..1 sepia. */
   sepia: number;
-  /** 0..1 faded blacks (matte). */
   fade: number;
-  /** 0..1 vignette. */
   vignette: number;
-  /** 0..1 film grain. */
   grain: number;
-  /** 0..1 soft compression of bright areas. */
   highlights: number;
-  /** 0..1 adaptive tone strength on bright frames. */
   adaptive: number;
-  /** 0..1 sharpening. */
   sharpness: number;
-  /** Night preset automatically 21:00–7:00. */
   autoNight: boolean;
 }
 
-/** Built-in translation model id. */
-export type ModelId = "ja-en" | "en-ru";
+/** Built-in model id: translators (`ja-en`, `en-ru`), 3D geometry (`depth`, `depth-mini`, `moge`, `triposr`), anime upscaler (`upscale`), and D3 decision model (`decide`). */
+export type ModelId = "ja-en" | "en-ru" | "depth" | "depth-mini" | "moge" | "triposr" | "upscale" | "decide";
 
 /** Install state of a model. */
 export interface ModelState {
@@ -555,14 +521,26 @@ export interface ModelState {
   bytes: number;
 }
 
-/** Built-in translator status. */
+/** Built-in offline model status. */
 export interface MtStatus {
   models: ModelState[];
+  /** All translation models (`ja-en` + `en-ru`) installed. */
   ready: boolean;
+  /** Any 3D geometry model (`moge`, `depth`, or `depth-mini`) installed. */
+  depthReady?: boolean;
+  /** Microsoft MoGe-2 Normal FP16 (`moge`) installed. */
+  mogeReady?: boolean;
+  /** TripoSR 3D character figure model (`triposr`) installed. */
+  triposrReady?: boolean;
+  /** Real-ESRGAN AnimeVideo-v3 model (`upscale`) installed. */
+  upscaleReady?: boolean;
+  /** D3-Edge (`vllm-sr/d3-edge`) multimodal decision model (`decide`) installed. */
+  decideReady?: boolean;
+  /** Human-readable active ML compute backend (`GPU` vs multi-threaded `CPU`). */
+  computeBackend?: string;
   downloading: boolean;
 }
 
-/** Model download progress event. */
 export interface ModelProgress {
   id: ModelId;
   file: string;
@@ -572,7 +550,6 @@ export interface ModelProgress {
   done: boolean;
 }
 
-/** Comment (HTML body). */
 export interface Comment {
   id: number;
   root_id: number | null;
@@ -584,7 +561,6 @@ export interface Comment {
   votes: { up: number; down: number } | null;
 }
 
-/** Page of comments. */
 export interface CommentsPage {
   root: Comment[];
   replies: Comment[];
@@ -592,7 +568,6 @@ export interface CommentsPage {
   hasNext: boolean;
 }
 
-/** Saved moment in an episode. */
 export interface Checkpoint {
   id: string;
   animeId: number;

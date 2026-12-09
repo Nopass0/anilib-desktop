@@ -57,7 +57,7 @@ describe("context menu", () => {
     return <div onContextMenu={ctx.handler(() => [{ label: "Действие", icon: "play", run: onRun }], "Заголовок")}>цель</div>;
   }
 
-  it("opens a custom menu on handled elements and suppresses the browser menu elsewhere", () => {
+  it("opens element actions and uses only the devtools fallback on blank space in development", () => {
     const onRun = vi.fn();
     render(
       <ContextMenuProvider>
@@ -73,8 +73,13 @@ describe("context menu", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     const ev2 = fireEvent.contextMenu(screen.getByText("пусто"));
-    expect(ev2).toBe(false);
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(ev2).toBe(false); // native browser menu stays suppressed
+    expect(screen.queryByRole("menuitem", { name: /Действие/ })).not.toBeInTheDocument();
+    if (import.meta.env.DEV) {
+      expect(screen.getByRole("menuitem", { name: /Инструменты разработчика/ })).toBeInTheDocument();
+    } else {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    }
   });
 
   it("shows edit actions for text fields", () => {
