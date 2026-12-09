@@ -20,7 +20,7 @@ jobs:
       - name: Install a virtual X11 display and software Vulkan
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick fonts-dejavu-core
+          sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick fonts-dejavu-core openbox x11-utils vulkan-tools
       - name: Build and capture the native application
         shell: bash
         run: |
@@ -34,9 +34,15 @@ jobs:
           export XDG_DATA_HOME="$PWD/sandbox-home/data"
           export XDG_STATE_HOME="$PWD/sandbox-home/state"
           export XDG_SESSION_TYPE=x11
+          export XDG_RUNTIME_DIR="$PWD/sandbox-home/runtime"
+          install -d -m 0700 "$XDG_RUNTIME_DIR"
+          export RUST_LOG=gpui=debug,blade_graphics=debug
           mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
           unset WAYLAND_DISPLAY
           xvfb-run -a -s '-screen 0 1280x900x24' bash -euo pipefail <<'BASH'
+          openbox >captures/window-manager.log 2>&1 &
+          for i in $(seq 1 20); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break; sleep 0.5; done
+          vulkaninfo --summary >captures/vulkan.log 2>&1 || true
           ./target/debug/anilib-native >captures/native.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -51,12 +57,17 @@ jobs:
             sleep 1
           done
           test -n "$wid"
-          sleep 12
-          import -window "$wid" captures/anilib-gpui-01.png
-          sleep 28
-          import -window "$wid" captures/anilib-gpui-02.png
-          git rev-parse HEAD > captures/source-commit.txt
-          identify captures/anilib-gpui-0?.png
+          xdotool windowactivate --sync "$wid"
+          xwininfo -id "$wid" >captures/window.txt
+          git rev-parse HEAD >captures/source-commit.txt
+          for i in $(seq 1 12); do
+            kill -0 "$pid"
+            import -screen -window "$wid" -strip captures/anilib-gpui.png
+            if [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]; then break; fi
+            sleep 3
+          done
+          identify captures/anilib-gpui.png
+          [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]
           BASH
       - uses: actions/upload-artifact@v4
         if: always()
