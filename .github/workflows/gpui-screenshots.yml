@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d05161e9619cf31c1396d34d2e63274f455c3c1f
+          ref: 794490be5f342de69bfe7bdc20a842cbde5c10e6
           persist-credentials: false
       - name: Assert exact experimental source
-        run: test "$(git rev-parse HEAD^{tree})" = 6da5aae3c05e5d8ced0f440bacd0486e6f35f3f9
+        run: test "$(git rev-parse HEAD^{tree})" = 9bb79e7c91788f6ebea85651d034176513d6badc
       - name: Install a virtual X11 display and software Vulkan
         run: |
           sudo apt-get update
@@ -40,7 +40,7 @@ jobs:
           export RUST_LOG=gpui=debug,blade_graphics=debug
           mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
           unset WAYLAND_DISPLAY
-          xvfb-run -a -s '-screen 0 1280x900x24' bash -euo pipefail <<'BASH'
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail <<'BASH'
           openbox >captures/window-manager.log 2>&1 &
           for i in $(seq 1 20); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break; sleep 0.5; done
           vulkaninfo --summary >captures/vulkan.log 2>&1 || true
@@ -70,11 +70,11 @@ jobs:
           identify captures/anilib-gpui.png
           [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]
           read -r width height < <(identify -format '%w %h\n' captures/anilib-gpui.png)
-          xdotool mousemove --window "$wid" 50 "$((height-36))" click 1
+          xdotool mousemove --window "$wid" 29 "$((height-34))" click 1
           xdotool mousemove --window "$wid" "$((width/2))" 100
           sleep 2
           import -screen -window "$wid" -strip captures/anilib-gpui-settings.png
-          xdotool mousemove --window "$wid" "$((width-135))" 23 click 1
+          xdotool mousemove --window "$wid" "$((width-180))" 20 click 1
           xdotool mousemove --window "$wid" "$((width/2))" 100
           sleep 2
           import -screen -window "$wid" -strip captures/anilib-gpui-account.png
