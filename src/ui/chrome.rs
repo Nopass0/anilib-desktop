@@ -59,10 +59,16 @@ fn window_button(
 ) -> Stateful<Div> {
     // GPUI permits exactly one hover style per element.
     let hover = if glyph == "close" { 0xe5484d } else { p.hover };
+    let area = match glyph {
+        "close" => WindowControlArea::Close,
+        "minimize" => WindowControlArea::Min,
+        _ => WindowControlArea::Max,
+    };
     div().id(id).tab_stop(true).w(px(44.0)).h_full().flex_none()
         .flex().items_center().justify_center().cursor_pointer()
         .border_1().border_color(rgb(p.chrome)).hover(move |s| s.bg(rgb(hover)))
         .focus(|s| s.border_color(rgb(p.accent))).tooltip(tooltip(label, p))
+        .when(cfg!(target_os = "windows"), |button| button.window_control_area(area))
         .child(icon(glyph, p.muted, if glyph == "maximize" { 14.0 } else { 16.0 }))
 }
 
@@ -154,13 +160,13 @@ impl WindowState {
             .when(controls, |b| {
                 b.child(div().ml_2().h_full().flex().flex_none().items_center()
                     .child(window_button("window-minimize", "minimize", "Свернуть", p)
-                        .on_click(|_, w, _| w.minimize_window()))
+                        .when(!cfg!(target_os = "windows"), |button| button.on_click(|_, w, _| w.minimize_window())))
                     .child(window_button("window-maximize",
                         if maximized { "restore" } else { "maximize" },
                         if maximized { "Восстановить" } else { "Развернуть" }, p)
-                        .on_click(|_, w, _| { w.zoom_window(); w.refresh(); }))
+                        .when(!cfg!(target_os = "windows"), |button| button.on_click(|_, w, _| { w.zoom_window(); w.refresh(); })))
                     .child(window_button("window-close", "close", "Закрыть", p)
-                        .on_click(|_, _, cx| cx.quit())))
+                        .when(!cfg!(target_os = "windows"), |button| button.on_click(|_, _, cx| cx.quit()))))
             });
 
         div().relative().h(px(TITLEBAR)).flex_none().flex().items_center().gap_3().pl_3()

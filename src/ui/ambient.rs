@@ -171,8 +171,14 @@ pub(super) struct Scene {
 
 impl Render for Scene {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let style = div().size_full().style().clone();
-        let shell = AnyView::from(self.shell.clone()).cached(style);
+        let shell = AnyView::from(self.shell.clone());
+        // GPUI 0.2.2 replays standard hitboxes, but not window_control_hitboxes
+        // when reusing a cached view. Keep the Windows caption present every frame.
+        let shell = if cfg!(target_os = "windows") {
+            shell
+        } else {
+            shell.cached(div().size_full().style().clone())
+        };
         div().relative().size_full()
             .child(div().absolute().top_0().left_0().size_full().overflow_hidden().child(self.background.clone()))
             .child(div().relative().size_full().child(shell))
