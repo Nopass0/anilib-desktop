@@ -34,14 +34,20 @@ jobs:
             [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
             [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
             [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+            [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect r);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref Point p);
+            [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+            [DllImport("user32.dll")] public static extern int GetSystemMetrics(int which);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int width, int height, bool repaint);
             [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
             [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extraInfo);
-            public static void Move(int x, int y) { if (!SetCursorPos(x, y)) throw new InvalidOperationException("No interactive Windows desktop"); }
+            public static void Move(int x, int y) { Point p; if (!SetCursorPos(x, y) || !GetCursorPos(out p) || p.X != x || p.Y != y) throw new InvalidOperationException("Pointer did not reach the intended on-screen position: "+x+","+y); }
             public static void Down() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
             public static void Up() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
             public static void Click(int x, int y) { Move(x, y); Down(); Thread.Sleep(50); Up(); }
@@ -61,8 +67,13 @@ jobs:
             return $r
           }
           function Click-Right([int] $offset) {
-            $r = Bounds
-            [NativeUI]::Click(($r.Right - [int][Math]::Round($offset * $scale)), ($r.Top + [int][Math]::Round(20 * $scale)))
+            $r = [NativeUI+Rect]::new()
+            $origin = [NativeUI+Point]::new()
+            if (-not [NativeUI]::GetClientRect($h, [ref]$r) -or -not [NativeUI]::ClientToScreen($h, [ref]$origin)) { throw 'Client rectangle unavailable' }
+            $px = $origin.X + $r.Right - [int][Math]::Round($offset * $scale)
+            $py = $origin.Y + [int][Math]::Round(20 * $scale)
+            Record "Click at $px,$py; client origin=$($origin.X),$($origin.Y), width=$($r.Right)"
+            [NativeUI]::Click($px, $py)
           }
           function Record([string] $line) {
             Write-Host $line
@@ -74,6 +85,12 @@ jobs:
             $h = $app.MainWindowHandle
             $scale = [NativeUI]::GetDpiForWindow($h) / 96.0
             if ($scale -lt 1) { $scale = 1.0 }
+            $screenWidth = [NativeUI]::GetSystemMetrics(0)
+            $screenHeight = [NativeUI]::GetSystemMetrics(1)
+            $testWidth = [Math]::Min(1180, $screenWidth - 48)
+            $testHeight = [Math]::Min(790, $screenHeight - 56)
+            if (-not [NativeUI]::MoveWindow($h, 16, 22, $testWidth, $testHeight, $true)) { throw 'Cannot fit native test window on this desktop' }
+            Record "Desktop $screenWidth x $screenHeight. Requested test window $testWidth x $testHeight."
             [NativeUI]::SetForegroundWindow($h) | Out-Null
             Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not provide an interactive foreground window'
             $old = Bounds
@@ -83,9 +100,9 @@ jobs:
             [NativeUI]::Down()
             try {
               Start-Sleep -Milliseconds 350
-              [NativeUI]::Move(($x+32),($y+25))
+              [NativeUI]::Move(($x-13),($y+25))
               Start-Sleep -Milliseconds 100
-              [NativeUI]::Move(($x+68),($y+45))
+              [NativeUI]::Move(($x-25),($y+45))
               Start-Sleep -Milliseconds 200
             } finally { [NativeUI]::Up() }
             Wait-True { $new = Bounds; [Math]::Abs($new.Left - $old.Left) + [Math]::Abs($new.Top - $old.Top) -ge 25 } 'Titlebar drag did not move the native window'
