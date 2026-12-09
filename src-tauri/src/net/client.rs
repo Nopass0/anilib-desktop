@@ -109,7 +109,27 @@ impl ApiClient {
 
     /// Creates a client with optional persistent disk SWR cache in `disk_cache`.
     pub fn new_with_cache_dir(cfg: ApiConfig, tokens: Arc<TokenStore>, disk_cache: Option<PathBuf>) -> AppResult<Self> {
+        Self::build(cfg, tokens, disk_cache, reqwest::redirect::Policy::default())
+    }
+
+    /// Separate client for imported credentials. No redirects, retries on authentication,
+    /// or disk cache; its only production endpoint is the fixed official API root.
+    pub(crate) fn comparison(tokens: Arc<TokenStore>) -> AppResult<Self> {
+        Self::comparison_with_config(tokens, ApiConfig { retries: 0, ..ApiConfig::default() })
+    }
+
+    pub(crate) fn comparison_with_config(tokens: Arc<TokenStore>, cfg: ApiConfig) -> AppResult<Self> {
+        Self::build(cfg, tokens, None, reqwest::redirect::Policy::none())
+    }
+
+    fn build(
+        cfg: ApiConfig,
+        tokens: Arc<TokenStore>,
+        disk_cache: Option<PathBuf>,
+        redirects: reqwest::redirect::Policy,
+    ) -> AppResult<Self> {
         let http = reqwest::Client::builder()
+            .redirect(redirects)
             .user_agent(USER_AGENT)
             .timeout(cfg.timeout)
             .connect_timeout(Duration::from_secs(6))

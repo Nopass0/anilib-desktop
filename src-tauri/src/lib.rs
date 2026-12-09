@@ -84,6 +84,7 @@ pub fn run() {
 
             app.manage(AppState {
                 api,
+                auth_transition: tokio::sync::Mutex::new(()),
                 media,
                 ocr: ocr::OcrService::new(),
                 translator: translate::Translator::new(),

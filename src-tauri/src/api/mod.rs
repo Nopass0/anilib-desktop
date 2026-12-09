@@ -44,6 +44,7 @@ pub(crate) fn parse_slug_id(slug_url: &str) -> Option<i64> {
 #[derive(Debug, Clone)]
 pub struct AnimeApi {
     client: Arc<ApiClient>,
+    comparison: Arc<parking_lot::RwLock<Option<Arc<ApiClient>>>>,
 }
 
 impl AnimeApi {
@@ -52,17 +53,27 @@ impl AnimeApi {
     /// # Arguments
     /// * `client` – shared HTTP client.
     pub fn new(client: Arc<ApiClient>) -> Self {
-        Self { client }
+        Self { client, comparison: Arc::default() }
     }
 
-    /// Underlying client.
-    pub fn client(&self) -> &Arc<ApiClient> {
+    /// Take a snapshot of the active client; in-flight requests retain their original client.
+    pub fn client(&self) -> Arc<ApiClient> {
+        self.comparison.read().clone().unwrap_or_else(|| self.client.clone())
+    }
+
+    /// The regular OAuth client and its on-disk cache.
+    pub(crate) fn persistent_client(&self) -> &Arc<ApiClient> {
         &self.client
+    }
+
+    /// Install a verified comparison client, or drop it to resume the regular client.
+    pub(crate) fn set_comparison(&self, client: Option<Arc<ApiClient>>) {
+        *self.comparison.write() = client;
     }
 
     /// GET helper returning only `data`.
     async fn data<T: DeserializeOwned + Send + 'static>(&self, path: &str, q: Query, ttl: Duration) -> AppResult<T> {
-        Ok(self.client.get::<T>(path, &q, CachePolicy::Ttl(ttl)).await?.data)
+        Ok(self.client().get::<T>(path, &q, CachePolicy::Ttl(ttl)).await?.data)
     }
 
     /// Searches the catalog (60 items per page).
@@ -74,7 +85,7 @@ impl AnimeApi {
     /// One page of titles with average rating included.
     pub async fn catalog(&self, f: &CatalogFilter) -> AppResult<Page<AnimeSummary>> {
         let page = f.page.unwrap_or(1).max(1);
-        let env = self.client.get::<Vec<AnimeSummary>>("/anime", &catalog_query(f), CachePolicy::Ttl(ttl::CATALOG)).await?;
+        let env = self.client().get::<Vec<AnimeSummary>>("/anime", &catalog_query(f), CachePolicy::Ttl(ttl::CATALOG)).await?;
         Ok(to_page(env, page))
     }
 
@@ -85,7 +96,7 @@ impl AnimeApi {
     pub async fn latest(&self, page: u32) -> AppResult<Page<AnimeSummary>> {
         let page = page.max(1);
         let env = self
-            .client
+            .client()
             .get::<Vec<AnimeSummary>>("/latest-updates", &Query::new().push("page", page), CachePolicy::Ttl(ttl::FEED))
             .await?;
         Ok(to_page(env, page))
@@ -107,7 +118,7 @@ impl AnimeApi {
         ];
         let q = Query::new().push_all("fields", &fields);
         let path = format!("/anime/{}", encode_segment(slug_url));
-        let logged_in = self.client.tokens().get().is_some();
+        let logged_in = self.client().tokens().get().is_some();
         let slug_id = if logged_in { parse_slug_id(slug_url) } else { None };
 
         // `fields[]=userBookmark` is rejected for single titles (422), so fetch it in parallel when slug has numeric ID.
@@ -133,7 +144,7 @@ impl AnimeApi {
 
     /// Pre-warms TLS/HTTP2 pool and core startup endpoints in parallel without blocking app launch.
     pub async fn warmup(&self) {
-        let authed = self.client.tokens().get().is_some();
+        let authed = self.client().tokens().get().is_some();
         if authed {
             let _ = tokio::join!(self.latest(1), self.constants(), self.me(), self.folders());
         } else {
@@ -149,7 +160,7 @@ impl AnimeApi {
     /// # Returns
     /// `None` when the title is not in any list.
     pub async fn title_bookmark(&self, anime_id: i64) -> AppResult<Option<UserBookmarkRef>> {
-        let env = self.client.get::<Option<UserBookmarkRef>>(&format!("/anime/{anime_id}/bookmark"), &Query::new(), CachePolicy::Ttl(ttl::USER)).await;
+        let env = self.client().get::<Option<UserBookmarkRef>>(&format!("/anime/{anime_id}/bookmark"), &Query::new(), CachePolicy::Ttl(ttl::USER)).await;
         match env {
             Ok(e) => Ok(e.data.filter(|b| b.id > 0)),
             Err(AppError::Http { status: 404, .. }) => Ok(None),
@@ -209,7 +220,7 @@ impl AnimeApi {
         let page = page.max(1);
         let (sort_by, sort_type) = if sort == "best" { ("votes_up", "desc") } else { ("id", "desc") };
         let q = Query::new().push("post_id", post_id).push("post_type", post_type).push("page", page).push("sort_by", sort_by).push("sort_type", sort_type);
-        let env = self.client.get::<Raw>("/comments", &q, CachePolicy::Ttl(Duration::from_secs(180))).await?;
+        let env = self.client().get::<Raw>("/comments", &q, CachePolicy::Ttl(Duration::from_secs(180))).await?;
         let has_next = env.meta.as_ref().and_then(|m| m.get("has_next_page")).and_then(Value::as_bool).unwrap_or(false);
         Ok(CommentsPage { root: env.data.root, replies: env.data.replies, page, has_next })
     }
@@ -232,7 +243,7 @@ impl AnimeApi {
     /// # Errors
     /// [`AppError::Auth`] when not logged in.
     pub async fn me(&self) -> AppResult<User> {
-        if self.client.tokens().get().is_none() {
+        if self.client().tokens().get().is_none() {
             return Err(AppError::Auth("не выполнен вход".into()));
         }
         self.data("/auth/me", Query::new(), ttl::USER).await
@@ -264,7 +275,7 @@ impl AnimeApi {
             .push_opt("sort_by", sort_by)
             .push("sort_type", "desc")
             .push_opt("q", q.filter(|s| !s.trim().is_empty()));
-        let env = self.client.get::<Vec<Bookmark>>("/bookmarks", &query, CachePolicy::Ttl(ttl::USER)).await?;
+        let env = self.client().get::<Vec<Bookmark>>("/bookmarks", &query, CachePolicy::Ttl(ttl::USER)).await?;
         Ok(to_page(env, page))
     }
 
@@ -277,7 +288,7 @@ impl AnimeApi {
     /// The API expects `{ media_type, media_slug, bookmark: { status } }`; the same request creates
     /// a bookmark or moves the existing one.
     pub async fn set_bookmark(&self, slug_url: &str, folder_id: i64) -> AppResult<()> {
-        self.client.mutate(Method::POST, "/bookmarks", &Query::new(), Some(bookmark_body(slug_url, folder_id))).await?;
+        self.client().mutate(Method::POST, "/bookmarks", &Query::new(), Some(bookmark_body(slug_url, folder_id))).await?;
         self.invalidate_user_data();
         Ok(())
     }
@@ -287,7 +298,7 @@ impl AnimeApi {
     /// # Arguments
     /// * `bookmark_id` – bookmark id (`UserBookmarkRef::id` / `Bookmark::id`).
     pub async fn remove_bookmark(&self, bookmark_id: i64) -> AppResult<()> {
-        self.client
+        self.client()
             .mutate(Method::DELETE, &format!("/bookmarks/{bookmark_id}"), &Query::new().push("media_type", "anime"), None)
             .await?;
         self.invalidate_user_data();
@@ -296,8 +307,8 @@ impl AnimeApi {
 
     /// Drops cached responses that depend on the user's lists.
     fn invalidate_user_data(&self) {
-        self.client.cache().invalidate_matching("/bookmarks");
-        self.client.cache().invalidate_matching("/anime/");
+        self.client().cache().invalidate_matching("/bookmarks");
+        self.client().cache().invalidate_matching("/anime/");
     }
 }
 

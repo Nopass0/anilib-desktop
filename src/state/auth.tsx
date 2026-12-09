@@ -3,7 +3,7 @@
  * @module state/auth
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { onBackend } from "../lib/events";
 import { ipc, toAppError } from "../lib/ipc";
 import type { User } from "../lib/types";
@@ -20,7 +20,7 @@ export interface AuthContextValue {
   setDialogOpen: (open: boolean) => void;
   /** Starts the OAuth login window. @returns The user. */
   login: () => Promise<User>;
-  /** Imports a token JSON. @param json Raw JSON. @returns The user. */
+  /** Imports a temporary session. @param json Raw bearer or JSON. @returns The verified user. */
   importToken: (json: string) => Promise<User>;
   /** Logs out. */
   logout: () => Promise<void>;
@@ -37,52 +37,62 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactNode {
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const qc = useQueryClient();
+  const generation = useRef(0);
+  const lastIdentity = useRef<number | null>(null);
+
+  const applyIdentity = useCallback((next: User | null, refresh = false) => {
+    generation.current++;
+    setUser(next);
+    if (refresh || lastIdentity.current !== (next?.id ?? null)) {
+      lastIdentity.current = next?.id ?? null;
+      void qc.resetQueries();
+    }
+  }, [qc]);
 
   useEffect(() => {
     let alive = true;
+    const initialGeneration = generation.current;
     ipc
       .authStatus()
-      .then((u) => alive && setUser(u))
+      .then((u) => {
+        if (alive && generation.current === initialGeneration) applyIdentity(u);
+      })
       .catch(() => undefined)
       .finally(() => alive && setLoading(false));
     const unlisten = onBackend("auth://changed", (u) => {
-      setUser(u);
-      void qc.invalidateQueries();
+      applyIdentity(u);
     }).catch(() => () => undefined);
     return () => {
       alive = false;
       void unlisten.then((f) => f());
     };
-  }, [qc]);
+  }, [applyIdentity]);
 
   const login = useCallback(async () => {
     try {
       const u = await ipc.authLogin();
-      setUser(u);
+      applyIdentity(u);
       setDialogOpen(false);
-      await qc.invalidateQueries();
       return u;
     } catch (e) {
       throw toAppError(e);
     }
-  }, [qc]);
+  }, [applyIdentity]);
 
   const importToken = useCallback(
     async (json: string) => {
       const u = await ipc.authImport(json);
-      setUser(u);
+      applyIdentity(u, true);
       setDialogOpen(false);
-      await qc.invalidateQueries();
       return u;
     },
-    [qc],
+    [applyIdentity],
   );
 
   const logout = useCallback(async () => {
     await ipc.authLogout();
-    setUser(null);
-    qc.clear();
-  }, [qc]);
+    applyIdentity(null);
+  }, [applyIdentity]);
 
   const value = useMemo(
     () => ({ user, loading, dialogOpen, setDialogOpen, login, importToken, logout }),
