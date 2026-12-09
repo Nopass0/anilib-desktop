@@ -11,13 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 794490be5f342de69bfe7bdc20a842cbde5c10e6
+          ref: d21ce796e576c1d239578d7c7c609c426056d2dd
           persist-credentials: false
       - name: Build the exact x64 native preview
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '9bb79e7c91788f6ebea85651d034176513d6badc') { throw 'Unexpected native UI source' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne 'af09d499a79d129fc10e5d3d1e79dd30a36160cc') { throw 'Unexpected native UI source' }
           cargo build --locked
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
       - name: Click titlebar controls and inspect real Win32 window state
@@ -102,7 +102,8 @@ jobs:
             [NativeUI]::ShowWindow($h, 9) | Out-Null
             [NativeUI]::SetForegroundWindow($h) | Out-Null
             Wait-True { -not [NativeUI]::IsIconic($h) -and [NativeUI]::GetForegroundWindow() -eq $h } 'Window did not restore to foreground'
-            Click-Right 22
+            Start-Sleep -Milliseconds 450
+          Click-Right 22
             Wait-True { -not [NativeUI]::IsWindow($h) } 'Close button did not destroy its native window'
             Record 'PASS Windows close button'
           } finally {
