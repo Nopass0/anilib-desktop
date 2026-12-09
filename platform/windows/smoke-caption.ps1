@@ -114,7 +114,7 @@ function Raise-SmokeWindow {
     [void][AniLibCaptionSmoke]::SetForegroundWindow($hwnd)
 }
 
-function Move-ToTarget($Point, [string]$Label) {
+function Move-ToTarget($Point, [string]$Label, [int]$ExpectedHit = 1) {
     Move-Pointer $Point.X $Point.Y
     Start-Sleep -Milliseconds 180
     $actual = [AniLibCaptionSmoke+POINT]::new()
@@ -125,7 +125,7 @@ function Move-ToTarget($Point, [string]$Label) {
         throw "$Label did not reach AniLib at ($($Point.X),$($Point.Y)); $(Get-PointerDiagnostics $Point)"
     }
     $hit = [AniLibCaptionSmoke]::HitTest($hwnd, $Point)
-    if ($hit -ne 1) { throw "$Label returns Win32 hit zone $hit, not HTCLIENT" }
+    if ($hit -ne $ExpectedHit) { throw "$Label returns Win32 hit zone $hit, expected $ExpectedHit; $(Get-PointerDiagnostics $Point)" }
 }
 
 function Click-TitleButton([int]$Inset, [string]$Label) {
@@ -154,7 +154,15 @@ try {
 
     $before = Get-WindowRect
     $brand = Get-TitlePoint 34
-    Move-ToTarget $brand 'Drag area over the AniLib brand'
+    # Search must stay client-side; only the non-interactive title strip is caption.
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    if (-not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client)) {
+        throw 'Could not verify the client width for the search hit-test'
+    }
+    $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
+    Move-ToTarget (Get-TitlePoint ([int]($client.Right / $scale / 2))) 'Search field'
+    Move-ToTarget $brand 'Drag area over the AniLib brand' 2 # HTCAPTION
+    Write-Output 'Verified native caption and client search hit zones'
     $horizontal = if ($before.Left -gt 100) { -64 } else { 64 }
     [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     try {

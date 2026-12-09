@@ -1,7 +1,7 @@
 //! Native title bar and navigation matched to the current AniLib surface tokens.
 
 use gpui::{
-    App, AppContext as _, Context, Div, MouseButton, Stateful, Window, div, img,
+    App, AppContext as _, Context, Div, Stateful, Window, div, img,
     linear_color_stop, linear_gradient, prelude::*, px, rgb, svg,
 };
 use rand::seq::SliceRandom;
@@ -11,7 +11,7 @@ use super::{
     routing::{Route, Section},
 };
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 #[path = "windows_caption.rs"]
 mod windows_caption;
 
@@ -97,16 +97,17 @@ fn window_button(
 }
 
 fn drag_area(element: Div) -> Div {
-    element.on_mouse_down(MouseButton::Left, |event, window, _| {
+    // The Windows backend maps this real, freshly painted hitbox to
+    // HTCAPTION. Let DefWindowProc handle dragging/snap and double-click:
+    // posting SC_MOVE from a GPUI client click races the input sequence.
+    #[cfg(windows)]
+    return element.window_control_area(gpui::WindowControlArea::Drag);
+
+    #[cfg(not(windows))]
+    element.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
         if event.click_count == 2 {
-            #[cfg(windows)]
-            windows_caption::activate(window, CaptionAction::ToggleMaximize);
-            #[cfg(not(windows))]
             window.zoom_window();
         } else if event.click_count == 1 {
-            #[cfg(windows)]
-            windows_caption::start_move(window);
-            #[cfg(not(windows))]
             window.start_window_move();
         }
     })
