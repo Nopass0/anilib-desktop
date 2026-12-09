@@ -1,0 +1,67 @@
+name: Capture native AniLib GPUI
+on:
+  push:
+    branches: [capture/anilib-gpui]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/capture/anilib-gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3b51f29d738acb024a16b3da90c6d4878bbacff4
+          persist-credentials: false
+      - name: Assert exact experimental source
+        run: test "$(git rev-parse HEAD^{tree})" = 3e37a0aa7f1e3e6e153c33e58eeeda48618f6577
+      - name: Install a virtual X11 display and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick fonts-dejavu-core
+      - name: Build and capture the native application
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          mkdir -p captures sandbox-home
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export XDG_CACHE_HOME="$PWD/sandbox-home/cache"
+          export XDG_CONFIG_HOME="$PWD/sandbox-home/config"
+          export XDG_DATA_HOME="$PWD/sandbox-home/data"
+          export XDG_STATE_HOME="$PWD/sandbox-home/state"
+          export XDG_SESSION_TYPE=x11
+          mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s '-screen 0 1280x900x24' bash -euo pipefail <<'BASH'
+          ./target/debug/anilib-native >captures/native.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          wid=""
+          for i in $(seq 1 30); do
+            wid=$(xdotool search --onlyvisible --name 'AniLib' | tail -n 1 || true)
+            if [[ -n "$wid" ]]; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat captures/native.log
+              exit 1
+            fi
+            sleep 1
+          done
+          test -n "$wid"
+          sleep 12
+          import -window "$wid" captures/anilib-gpui-01.png
+          sleep 28
+          import -window "$wid" captures/anilib-gpui-02.png
+          git rev-parse HEAD > captures/source-commit.txt
+          identify captures/anilib-gpui-0?.png
+          BASH
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-gpui-native-screenshots
+          path: captures/
+          if-no-files-found: warn
+          retention-days: 5
