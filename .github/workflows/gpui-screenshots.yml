@@ -80,6 +80,66 @@ jobs:
           import -screen -window "$wid" -strip captures/anilib-gpui-account.png
           identify captures/anilib-gpui-{settings,account}.png
           test "$(sha256sum captures/anilib-gpui-settings.png | cut -d' ' -f1)" != "$(sha256sum captures/anilib-gpui-account.png | cut -d' ' -f1)"
+          # A real window-manager and real synthetic pointer events, not direct app state changes.
+          root_position() {
+            xwininfo -id "$wid" | awk '/Absolute upper-left X:/ {x=$NF} /Absolute upper-left Y:/ {y=$NF} END {print x,y}'
+          }
+          geometry_width() { xwininfo -id "$wid" | awk '/Width:/ {print $NF; exit}'; }
+          wm_state() { xprop -id "$wid" _NET_WM_STATE; }
+          wait_until() {
+            local i
+            for i in $(seq 1 35); do
+              if "$@"; then return 0; fi
+              sleep 0.2
+            done
+            return 1
+          }
+          moved() {
+            local x y
+            read -r x y < <(root_position)
+            (( (x-start_x)*(x-start_x) + (y-start_y)*(y-start_y) >= 25*25 ))
+          }
+          maximized() {
+            local state
+            state=$(wm_state)
+            [[ "$state" == *MAXIMIZED_VERT* && "$state" == *MAXIMIZED_HORZ* ]]
+          }
+          hidden() {
+            local state
+            state=$(wm_state)
+            [[ "$state" == *STATE_HIDDEN* ]] || ! xwininfo -id "$wid" | grep -q "Map State: IsViewable"
+          }
+          visible() { ! hidden; }
+          closed() { ! xwininfo -id "$wid" >/dev/null 2>&1; }
+          {
+            read -r start_x start_y < <(root_position)
+            xdotool mousemove --window "$wid" 280 20 mousedown 1
+            sleep 0.35
+            xdotool mousemove_relative -- 60 45
+            sleep 0.35
+            xdotool mouseup 1
+            wait_until moved
+            echo "PASS titlebar drag: start=$start_x,$start_y after=$(root_position)"
+            w=$(geometry_width)
+            xdotool mousemove --window "$wid" "$((w-66))" 20 click 1
+            wait_until maximized
+            echo "PASS maximize: $(wm_state)"
+            w=$(geometry_width)
+            xdotool mousemove --window "$wid" "$((w-66))" 20 click 1
+            wait_until bash -c '[[ $(xprop -id "$1" _NET_WM_STATE) != *MAXIMIZED_* ]]' _ "$wid"
+            echo "PASS restore: $(wm_state)"
+            w=$(geometry_width)
+            xdotool mousemove --window "$wid" "$((w-110))" 20 click 1
+            wait_until hidden
+            echo "PASS minimize: $(wm_state)"
+            xdotool windowactivate --sync "$wid"
+            wait_until visible
+            echo 'PASS restore from task switch'
+            w=$(geometry_width)
+            xdotool mousemove --window "$wid" "$((w-22))" 20 click 1
+            wait_until closed
+            echo 'PASS close: GPUI window gone'
+          } | tee captures/window-controls.txt
           BASH
       - uses: actions/upload-artifact@v4
         if: always()
