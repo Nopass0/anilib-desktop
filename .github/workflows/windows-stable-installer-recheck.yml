@@ -1,0 +1,94 @@
+name: Validate built AniLib Windows installers
+on:
+  push:
+    branches: [release/anilib-stable-smoke]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [nsis, msi]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: anilib-stable-candidate-0.2.0-windows-x64
+          github-token: ${{ github.token }}
+          run-id: 48385324933
+          path: installer-artifacts
+      - name: Verify and install on a fresh runner
+        shell: pwsh
+        env:
+          INSTALLER_FORMAT: ${{ matrix.installer }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = @(Get-Content installer-artifacts/SHA256SUMS.txt)
+          if ($manifest.Count -ne 2) { throw 'Expected exactly two installer checksums' }
+          $verified = @{}
+          foreach ($line in $manifest) {
+            if ($line -cnotmatch '^([a-f0-9]{64})  ([^/\\]+)$') { throw 'Invalid checksum manifest' }
+            $expectedHash, $fileName = $Matches[1], $Matches[2]
+            if ($verified.ContainsKey($fileName)) { throw "Duplicate checksum entry: $fileName" }
+            $hash = (Get-FileHash -LiteralPath (Join-Path 'installer-artifacts' $fileName) -Algorithm SHA256).Hash
+            if ($hash.ToLowerInvariant() -cne $expectedHash) { throw "Installer checksum mismatch: $line" }
+            $verified[$fileName] = $true
+          }
+          $info = Get-Content installer-artifacts/build-info.json -Raw | ConvertFrom-Json
+          if ($info.commit -ne 'cd41b042a46ca4b3ce128b7168efb94e6ecd00b9') { throw 'Installer came from a different commit' }
+          $location = Join-Path $Env:RUNNER_TEMP 'AniLibSmoke'
+          if (Test-Path -LiteralPath $location) { throw 'Expected a clean installer test directory' }
+          $filters = @{ nsis = '*-setup.exe'; msi = '*.msi' }
+          $installers = @(Get-ChildItem installer-artifacts -File -Filter $filters[$Env:INSTALLER_FORMAT])
+          if ($installers.Count -ne 1 -or !$verified.ContainsKey($installers[0].Name)) {
+            throw 'Selected installer is missing or has no verified checksum'
+          }
+          $installer = $installers[0]
+          if ($Env:INSTALLER_FORMAT -eq 'nsis') {
+            # NSIS requires /D= to be the last argument, without quotes.
+            $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$location" -Wait -PassThru
+          } else {
+            $log = Join-Path $Env:RUNNER_TEMP 'anilib-msi-install.log'
+            $arguments = "/i `"$($installer.FullName)`" /quiet /norestart INSTALLDIR=`"$location`" /L*v `"$log`""
+            $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          }
+          if ($process.ExitCode -ne 0) { throw "Installer failed with exit code $($process.ExitCode)" }
+          $binary = Join-Path $location $info.executableName
+          # Tauri's bundler rewrites exactly one placeholder for each package type.
+          # Invert only that documented single replacement and compare the full original SHA-256.
+          $latin = [Text.Encoding]::Latin1
+          $bytes = [IO.File]::ReadAllBytes($binary)
+          $text = $latin.GetString($bytes)
+          $baseline = '__TAURI_BUNDLE_TYPE_VAR_UNK'
+          $variant = if ($Env:INSTALLER_FORMAT -eq 'nsis') { '__TAURI_BUNDLE_TYPE_VAR_NSS' } else { '__TAURI_BUNDLE_TYPE_VAR_MSI' }
+          $success = $false
+          $offset = 0
+          for ($attempt = 0; $attempt -lt 16; $attempt++) {
+            $index = $text.IndexOf($variant, $offset, [StringComparison]::Ordinal)
+            if ($index -lt 0) { break }
+            $normalized = $text.Substring(0, $index) + $baseline + $text.Substring($index + $variant.Length)
+            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($latin.GetBytes($normalized)))
+            if ($hash -ceq $info.executableSha256) { $success = $true; break }
+            $offset = $index + $variant.Length
+          }
+          if (-not $success) { throw 'Installed payload differs beyond the expected single Tauri bundle marker' }
+          Write-Host 'Whole installed executable hash verified after reversing exactly the bundle marker.'
+          $app = Start-Process -FilePath $binary -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 7
+            $app.Refresh()
+            if ($app.HasExited) { throw "Installed AniLib process exited early: $($app.ExitCode)" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
+          }
+          Write-Host "Verified installation to $location from $($installer.Name)"
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.installer == 'msi'
+        with:
+          name: anilib-windows-msi-install-log
+          path: ${{ runner.temp }}/anilib-msi-install.log
+          if-no-files-found: ignore
+          retention-days: 7
