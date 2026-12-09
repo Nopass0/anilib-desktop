@@ -14,9 +14,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-24.04]
-    defaults:
-      run:
-        working-directory: desktop/gpui
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,3 +24,17 @@ jobs:
       - run: rustc -Vv
       - run: cargo test --locked --no-default-features --lib
       - run: cargo build --locked
+      - name: Check embedded Windows controls manifest
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Filter mt.exe -Recurse |
+            Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $mt) { throw 'Windows SDK mt.exe not found' }
+          & $mt.FullName '-nologo' '-inputresource:target/debug/anilib-native.exe;#1' '-out:target/anilib-native.embedded.manifest'
+          if ($LASTEXITCODE -ne 0 -or -not (Select-String -Quiet -Path target/anilib-native.embedded.manifest -SimpleMatch 'Microsoft.Windows.Common-Controls')) {
+            throw 'ComCtl32 v6 manifest is missing'
+          }
+      - name: Check built-in translation service
+        if: runner.os == 'Linux'
+        run: cargo check --locked --no-default-features --features offline-ai

@@ -1,0 +1,11 @@
+//! Standalone Rust engine and native catalog adapter.
+
+pub mod catalog;
+pub mod engine;
+
+pub use engine::{
+    api, auth, checkpoints, clips, error, events, library, media, net, ocr, openings, settings,
+    translate,
+};
+#[cfg(feature = "offline-ai")]
+pub use engine::mt;

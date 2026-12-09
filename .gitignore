@@ -5,3 +5,7 @@ cookies.json
 auth.json
 out
 target
+/target/
+/api/auth.json
+/api/cookies.json
+/api/out/
