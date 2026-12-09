@@ -11,13 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b5dd21ba6bdea0fd3254fc38645f21c450d0479a
+          ref: a570cf9b8d9e3e32a03aca8496d399cb386a4225
           persist-credentials: false
       - name: Build the exact x64 native preview
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '70856375885b8a184fe5532ba34ba12475ca67b3') { throw 'Unexpected native UI source' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '388be2a7004d05c0a40287a979d7345ea7873827') { throw 'Unexpected native UI source' }
           cargo build --locked
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
       - name: Click titlebar controls and inspect real Win32 window state
@@ -36,18 +36,15 @@ jobs:
             [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
             [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
-            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect r);
-            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref Point p);
-            [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
             [DllImport("user32.dll")] public static extern int GetSystemMetrics(int which);
-            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int width, int height, bool repaint);
+            [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
             [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
             [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extraInfo);
-            public static void Move(int x, int y) { Point p; if (!SetCursorPos(x, y) || !GetCursorPos(out p) || p.X != x || p.Y != y) throw new InvalidOperationException("Pointer did not reach the intended on-screen position: "+x+","+y); }
+            public static void Move(int x, int y) { Point p; if (!SetCursorPos(x, y) || !GetCursorPos(out p) || p.X != x || p.Y != y) throw new InvalidOperationException("Pointer did not reach the on-screen target: "+x+","+y); }
             public static void Down() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
             public static void Up() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
             public static void Click(int x, int y) { Move(x, y); Down(); Thread.Sleep(50); Up(); }
@@ -67,13 +64,11 @@ jobs:
             return $r
           }
           function Click-Right([int] $offset) {
-            $r = [NativeUI+Rect]::new()
-            $origin = [NativeUI+Point]::new()
-            if (-not [NativeUI]::GetClientRect($h, [ref]$r) -or -not [NativeUI]::ClientToScreen($h, [ref]$origin)) { throw 'Client rectangle unavailable' }
-            $px = $origin.X + $r.Right - [int][Math]::Round($offset * $scale)
-            $py = $origin.Y + [int][Math]::Round(20 * $scale)
-            Record "Click at $px,$py; client origin=$($origin.X),$($origin.Y), width=$($r.Right)"
-            [NativeUI]::Click($px, $py)
+            $r = Bounds
+            $cx = $r.Right - [int][Math]::Round($offset * $scale)
+            $cy = $r.Top + [int][Math]::Round(20 * $scale)
+            Record "Real click $cx,$cy in outer rectangle $($r.Left),$($r.Top)—$($r.Right),$($r.Bottom)"
+            [NativeUI]::Click($cx, $cy)
           }
           function Record([string] $line) {
             Write-Host $line
@@ -85,47 +80,41 @@ jobs:
             $h = $app.MainWindowHandle
             $scale = [NativeUI]::GetDpiForWindow($h) / 96.0
             if ($scale -lt 1) { $scale = 1.0 }
-            $screenWidth = [NativeUI]::GetSystemMetrics(0)
-            $screenHeight = [NativeUI]::GetSystemMetrics(1)
-            $testWidth = [Math]::Min(1180, $screenWidth - 48)
-            $testHeight = [Math]::Min(790, $screenHeight - 56)
-            $initial = Bounds
-            if ($initial.Left -lt -10 -or $initial.Top -lt -10 -or $initial.Right -gt $screenWidth+10 -or $initial.Bottom -gt $screenHeight+10) { throw 'The default startup window is clipped by monitor edges' }
-            Record "PASS startup fits $screenWidth x $screenHeight; frame $($initial.Left),$($initial.Top),$($initial.Right),$($initial.Bottom)."
-            function Fit {
-              if (-not [NativeUI]::MoveWindow($h, 16, 22, $testWidth, $testHeight, $true)) { throw 'Cannot position the test window' }
-              [NativeUI]::SetForegroundWindow($h) | Out-Null
-              Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not activate the native window'
-              Start-Sleep -Milliseconds 450
-            }
-            Fit
+            [NativeUI]::SetForegroundWindow($h) | Out-Null
+            Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not provide an interactive foreground window'
+            Start-Sleep -Milliseconds 500
+            $old = Bounds
+            $deskWidth = [NativeUI]::GetSystemMetrics(0)
+            $deskHeight = [NativeUI]::GetSystemMetrics(1)
+            if ($old.Left -lt -10 -or $old.Top -lt -10 -or $old.Right -gt ($deskWidth+10) -or $old.Bottom -gt ($deskHeight+10)) { throw "Default window not fully in view" }
+            Record "PASS visible startup on $deskWidth x $deskHeight display"
+            $x = $old.Left + [int][Math]::Round(280 * $scale)
+            $y = $old.Top + [int][Math]::Round(20 * $scale)
+            [NativeUI]::Move($x, $y)
+            [NativeUI]::Down()
+            try {
+              Start-Sleep -Milliseconds 350
+              [NativeUI]::Move($x,($y+25))
+              Start-Sleep -Milliseconds 100
+              [NativeUI]::Move($x,($y+45))
+              Start-Sleep -Milliseconds 200
+            } finally { [NativeUI]::Up() }
+            Wait-True { $new = Bounds; [Math]::Abs($new.Left - $old.Left) + [Math]::Abs($new.Top - $old.Top) -ge 25 } 'Titlebar drag did not move the native window'
+            Record 'PASS Windows titlebar drag moved the native rectangle'
             Click-Right 66
             Wait-True { [NativeUI]::IsZoomed($h) } 'Maximize button did not maximize the window'
             Record 'PASS Windows maximize button'
             Click-Right 66
             Wait-True { -not [NativeUI]::IsZoomed($h) } 'Restore button did not restore the window'
             Record 'PASS Windows restore button'
-            Fit
             Click-Right 110
             Wait-True { [NativeUI]::IsIconic($h) } 'Minimize button did not minimize the window'
             Record 'PASS Windows minimize button'
             [NativeUI]::ShowWindow($h, 9) | Out-Null
-            Fit
-            Wait-True { -not [NativeUI]::IsIconic($h) } 'Window was not restored'
-            $old=Bounds
-            $x=$old.Left+[int][Math]::Round(280*$scale)
-            $y=$old.Top+[int][Math]::Round(20*$scale)
-            [NativeUI]::Move($x,$y)
-            [NativeUI]::Down()
-            try {
-              Start-Sleep -Milliseconds 300
-              [NativeUI]::Move(($x+18),($y+37))
-              Start-Sleep -Milliseconds 250
-            } finally { [NativeUI]::Up() }
-            Wait-True { $new=Bounds; [Math]::Abs($new.Left-$old.Left)+[Math]::Abs($new.Top-$old.Top) -ge 25 } 'The drag did not move the actual Windows window'
-            Record 'PASS Windows titlebar drag moved the native rectangle'
-            Fit
-            Click-Right 22
+            [NativeUI]::SetForegroundWindow($h) | Out-Null
+            Wait-True { -not [NativeUI]::IsIconic($h) -and [NativeUI]::GetForegroundWindow() -eq $h } 'Window did not restore to foreground'
+            Start-Sleep -Milliseconds 550
+          Click-Right 22
             Wait-True { -not [NativeUI]::IsWindow($h) } 'Close button did not destroy its native window'
             Record 'PASS Windows close button'
           } finally {
