@@ -19,7 +19,7 @@ use {
 
 #[cfg(windows)]
 fn hwnd(window: &Window) -> Option<HWND> {
-    match window.window_handle().ok()?.as_raw() {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
         _ => None,
     }
