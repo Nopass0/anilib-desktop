@@ -1,6 +1,7 @@
 //! Native shell, page data loading and focused keyboard dispatch.
 
 mod chrome;
+mod catalog_filters;
 mod icons;
 mod pages;
 mod routing;
@@ -14,8 +15,8 @@ use std::{
 };
 
 use anilib_native::{
-    api::{AnimeApi, models::{AnimeSummary, Page}},
-    catalog::{self, Feed, Title},
+    api::{AnimeApi, models::{AnimeSummary, Constants, Page}},
+    catalog::{self, CatalogOptions, CatalogRequest, Feed, Title},
     error::{AppError, AppResult},
 };
 use gpui::{
@@ -66,6 +67,13 @@ enum Content {
     Static,
 }
 
+enum FilterDictionaries {
+    Idle,
+    Loading,
+    Ready(Box<Constants>),
+    Failed,
+}
+
 pub(crate) struct WindowState {
     runtime: Arc<tokio::runtime::Runtime>,
     api: AnimeApi,
@@ -84,6 +92,7 @@ pub(crate) struct WindowState {
     latest: Arc<AtomicU64>,
     slots: Arc<tokio::sync::Semaphore>,
     content: Content,
+    filter_dictionaries: FilterDictionaries,
 }
 
 /// Build an account view in the host; the shell only mounts it on the account route.
@@ -131,6 +140,7 @@ pub(crate) fn open(
                     latest: Arc::new(AtomicU64::new(0)),
                     slots: Arc::new(tokio::sync::Semaphore::new(2)),
                     content: Content::Loading,
+                    filter_dictionaries: FilterDictionaries::Idle,
                 };
                 state.load_route(cx);
                 state
@@ -219,6 +229,33 @@ impl WindowState {
         }
     }
 
+    fn load_filter_dictionaries(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.filter_dictionaries, FilterDictionaries::Loading | FilterDictionaries::Ready(_)) { return; }
+        self.filter_dictionaries = FilterDictionaries::Loading;
+        let api = self.api.clone();
+        let task = self.runtime.spawn(async move { api.constants().await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |state, cx| {
+                state.filter_dictionaries = match result {
+                    Ok(Ok(values)) => FilterDictionaries::Ready(Box::new(values)),
+                    _ => FilterDictionaries::Failed,
+                };
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn update_catalog_options(
+        &mut self, update: impl FnOnce(&mut CatalogOptions), window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Route::Catalog(request) = self.history.current().clone() else { return; };
+        let mut options = request.options.clone();
+        update(&mut options);
+        self.navigate(Route::Catalog(request.with_options(options)), window, cx);
+    }
+
     fn load_route(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -226,8 +263,12 @@ impl WindowState {
         let route = self.history.current().clone();
         self.search = match &route {
             Route::Feed { query, .. } => query.clone(),
+            Route::Catalog(request) => request.query.clone(),
             _ => String::new(),
         };
+        if matches!(route, Route::Catalog(_)) && matches!(self.filter_dictionaries, FilterDictionaries::Idle) {
+            self.load_filter_dictionaries(cx);
+        }
         if matches!(route, Route::Static(_)) {
             self.content = Content::Static;
             cx.notify();
@@ -248,6 +289,7 @@ impl WindowState {
                     let feed = if section == Section::Latest { Feed::Latest } else { Feed::Catalog };
                     catalog::load(&api, feed, page, &query).await.map(Content::Feed)
                 }
+                Route::Catalog(request) => catalog::load_catalog(&api, &request).await.map(Content::Feed),
                 Route::Details(summary) => catalog::title(&api, &summary).await
                     .map(|title| Content::Title(Box::new(title))),
                 Route::Static(_) => Ok(Content::Static),
@@ -260,6 +302,10 @@ impl WindowState {
                     return;
                 }
                 state.content = match result {
+                    Ok(Ok(Content::Feed(page))) => {
+                        state.history.remember_catalog_seed(page.seed.as_deref());
+                        Content::Feed(page)
+                    }
                     Ok(Ok(content)) => content,
                     Ok(Err(error)) => Content::Error(match error.kind() {
                         "blocked" => "Сервис отказал в запросе. Попробуйте позднее.",
@@ -275,16 +321,24 @@ impl WindowState {
     }
 
     fn turn_page(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if let Route::Feed { section, page, query } = self.history.current().clone() {
-            self.navigate(Route::Feed {
+        match self.history.current().clone() {
+            Route::Feed { section, page, query } => self.navigate(Route::Feed {
                 section, page: page.saturating_add_signed(delta).max(1), query,
-            }, window, cx);
+            }, window, cx),
+            Route::Catalog(mut request) => {
+                request.page = request.page.saturating_add_signed(delta).max(1);
+                self.navigate(Route::Catalog(request), window, cx);
+            }
+            _ => {}
         }
     }
 
     fn submit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.search.trim().to_owned();
-        let route = Route::Feed { section: Section::Catalog, page: 1, query };
+        let request = match self.history.current() {
+            Route::Catalog(active) => active.clone(),
+            _ => CatalogRequest::default(),
+        };
+        let route = Route::Catalog(request.with_query(&self.search));
         if *self.history.current() == route {
             self.page_focus.focus(window);
             self.load_route(cx);

@@ -1,5 +1,5 @@
 //! Toolkit-independent stack for native page history.
-use anilib_native::api::models::AnimeSummary;
+use anilib_native::{api::models::AnimeSummary, catalog::CatalogRequest};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Section {
@@ -19,22 +19,24 @@ impl Section {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
     Feed { section: Section, page: u32, query: String },
+    Catalog(CatalogRequest),
     Details(Box<AnimeSummary>),
     Static(Section),
 }
 
 impl Route {
     pub fn section(section: Section) -> Self {
-        if matches!(section, Section::Latest | Section::Catalog) {
-            Self::Feed { section, page: 1, query: String::new() }
-        } else {
-            Self::Static(section)
+        match section {
+            Section::Latest => Self::Feed { section, page: 1, query: String::new() },
+            Section::Catalog => Self::Catalog(CatalogRequest::default()),
+            _ => Self::Static(section),
         }
     }
 
     pub fn active(&self) -> Option<Section> {
         match self {
             Self::Feed { section, .. } | Self::Static(section) => Some(*section),
+            Self::Catalog(_) => Some(Section::Catalog),
             Self::Details(_) => None,
         }
     }
@@ -53,6 +55,15 @@ impl Default for History {
 
 impl History {
     pub fn current(&self) -> &Route { &self.routes[self.cursor] }
+    /// Record the ordering chosen by the backend on the current history entry.
+    pub fn remember_catalog_seed(&mut self, seed: Option<&str>) {
+        if let (Route::Catalog(request), Some(seed)) = (&mut self.routes[self.cursor], seed) {
+            if request.seed.is_none() {
+                request.seed = Some(seed.to_owned());
+            }
+        }
+    }
+
     pub fn can_back(&self) -> bool { self.cursor > 0 }
     pub fn can_forward(&self) -> bool { self.cursor + 1 < self.routes.len() }
 
@@ -85,9 +96,19 @@ mod tests {
     #[test]
     fn preserves_search_and_detail_across_back_and_forward() {
         let mut h = History::default();
-        let query = Route::Feed { section: Section::Catalog, page: 3, query: "аниме".into() };
+        let request = CatalogRequest {
+            page: 3,
+            query: "аниме".into(),
+            options: anilib_native::catalog::CatalogOptions {
+                genres: vec![4], genres_exclude: vec![7], ..Default::default()
+            },
+            ..CatalogRequest::default()
+        };
+        let query = Route::Catalog(request.clone());
         assert!(h.push(query.clone()));
-        assert!(!h.push(query.clone()));
+        assert!(!h.push(query));
+        h.remember_catalog_seed(Some("known-order"));
+        let query = Route::Catalog(CatalogRequest { seed: Some("known-order".into()), ..request });
         let detail = Route::Details(Box::new(AnimeSummary { id: 7, ..Default::default() }));
         h.push(detail.clone());
         assert!(h.back());
@@ -107,7 +128,7 @@ mod tests {
         h.back();
         assert_eq!(h.current().active(), Some(Section::Latest));
         for page in 1..99 {
-            h.push(Route::Feed { section: Section::Catalog, page, query: String::new() });
+            h.push(Route::Catalog(CatalogRequest { page, ..CatalogRequest::default() }));
         }
         assert_eq!(h.routes.len(), 64);
         assert!(!h.can_forward());

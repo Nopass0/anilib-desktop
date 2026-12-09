@@ -37,6 +37,7 @@ impl WindowState {
                 Route::Static(Section::Account) => self.render_account(cx),
                 Route::Static(section) => self.unavailable(*section),
                 Route::Details(_) => self.details(cx),
+                Route::Catalog(request) => self.catalog_page(request, cx),
                 Route::Feed { section, page, query } => self.feed(*section, *page, query, cx),
             }))
     }
@@ -200,7 +201,7 @@ impl WindowState {
         div().child(top).child(body).into_any_element()
     }
 
-    fn feed(&self, section: Section, page: u32, query: &str, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn feed(&self, section: Section, page: u32, query: &str, cx: &Context<Self>) -> AnyElement {
         let p = self.palette();
         let summary = if section == Section::Latest { "Последние обновления AnimeLib" } else { "Поиск и просмотр каталога AnimeLib" };
         let header = heading(section.label(), summary, p)
