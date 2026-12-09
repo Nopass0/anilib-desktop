@@ -1,0 +1,118 @@
+name: Verify all native GPUI palettes and theme after restart
+on:
+  push:
+    branches: [capture/anilib-gpui-themes]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/capture/anilib-gpui-themes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5c3b990b460ac7bec30da975d069a3427290e5a4
+          persist-credentials: false
+      - name: Assert exact experimental source
+        run: test "$(git rev-parse HEAD^{tree})" = ff54b4a05bf0f2a26d0a7a6cde47d3f0912852da
+      - name: Install a virtual X11 display and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth xdotool imagemagick fonts-dejavu-core openbox x11-utils vulkan-tools
+      - name: Build and capture the native application
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          mkdir -p captures sandbox-home
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export XDG_CACHE_HOME="$PWD/sandbox-home/cache"
+          export XDG_CONFIG_HOME="$PWD/sandbox-home/config"
+          export XDG_DATA_HOME="$PWD/sandbox-home/data"
+          export XDG_STATE_HOME="$PWD/sandbox-home/state"
+          export XDG_SESSION_TYPE=x11
+          export XDG_RUNTIME_DIR="$PWD/sandbox-home/runtime"
+          install -d -m 0700 "$XDG_RUNTIME_DIR"
+          export RUST_BACKTRACE=1
+          export RUST_LOG=gpui=debug,blade_graphics=debug
+          mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail <<'BASH'
+          openbox >captures/window-manager.log 2>&1 &
+          for i in $(seq 1 20); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break; sleep 0.5; done
+          vulkaninfo --summary >captures/vulkan.log 2>&1 || true
+          ./target/debug/anilib-native >captures/native.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          wid=""
+          for i in $(seq 1 30); do
+            wid=$(xdotool search --onlyvisible --name 'AniLib' | tail -n 1 || true)
+            if [[ -n "$wid" ]]; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat captures/native.log
+              exit 1
+            fi
+            sleep 1
+          done
+          test -n "$wid"
+          xdotool windowactivate --sync "$wid"
+          xwininfo -id "$wid" >captures/window.txt
+          git rev-parse HEAD >captures/source-commit.txt
+          for i in $(seq 1 12); do
+            kill -0 "$pid"
+            import -screen -window "$wid" -strip captures/anilib-gpui.png
+            if [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]; then break; fi
+            sleep 3
+          done
+          identify captures/anilib-gpui.png
+          [[ "$(identify -format '%k' captures/anilib-gpui.png)" -gt 150 ]]
+          xdotool mousemove --window "$wid" 29 826 click 1
+          xdotool mousemove --window "$wid" 1220 100
+          sleep 2
+          import -screen -window "$wid" -strip captures/themes-default.png
+          xdotool mousemove --window "$wid" 320 296 click 1
+          xdotool mousemove --window "$wid" 1220 100
+          prefs="$XDG_CONFIG_HOME/AniLibNative/preferences.json"
+          for i in $(seq 1 30); do
+            if test -s "$prefs" && jq -e '.version==1 and .theme=="warm"' "$prefs"; then break; fi
+            sleep 0.25
+          done
+          jq -e '.version==1 and .theme=="warm"' "$prefs"
+          sleep 0.5
+          import -screen -window "$wid" -strip captures/themes-applied.png
+          before=$(convert captures/themes-default.png -format '%[pixel:p{1300,760}]' info:)
+          after=$(convert captures/themes-applied.png -format '%[pixel:p{1300,760}]' info:)
+          test "$before" != "$after"
+          # Restart the actual executable with the same temporary GPUI profile.
+          kill "$pid"
+          wait "$pid" || true
+          ./target/debug/anilib-native >captures/restart.log 2>&1 &
+          pid=$!
+          wid=""
+          for i in $(seq 1 30); do
+            wid=$(xdotool search --onlyvisible --name 'AniLib' | tail -n 1 || true)
+            if [[ -n "$wid" ]]; then break; fi
+            kill -0 "$pid"
+            sleep 0.5
+          done
+          test -n "$wid"
+          xdotool windowactivate --sync "$wid"
+          sleep 3
+          xdotool mousemove --window "$wid" 29 826 click 1
+          xdotool mousemove --window "$wid" 1220 100
+          sleep 2
+          import -screen -window "$wid" -strip captures/themes-restarted.png
+          restored=$(convert captures/themes-restarted.png -format '%[pixel:p{1300,760}]' info:)
+          test "$after" = "$restored"
+          echo "PASS background changes immediately ($before -> $after) and survives GPUI process restart ($restored)." | tee captures/theme-restart.txt
+          BASH
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anilib-gpui-native-theme-restart
+          path: captures/
+          if-no-files-found: warn
+          retention-days: 5
