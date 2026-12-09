@@ -9,7 +9,7 @@ use gpui::{
 
 use super::{WindowState, themes::Theme};
 
-const FRAME: Duration = Duration::from_millis(40);
+const FRAME: Duration = Duration::from_millis(25);
 const MAX_STEP: Duration = Duration::from_millis(80);
 const FADE: Duration = Duration::from_millis(240);
 
@@ -23,13 +23,14 @@ struct PaintStyle {
     background: u32,
     chrome: u32,
     tint: [u32; 3],
+    wave_colors: [[u32; 2]; 3],
     kind: MotionKind,
 }
 
 impl From<&Theme> for PaintStyle {
     fn from(theme: &Theme) -> Self {
         let palette = theme.palette();
-        Self { background: palette.background, chrome: palette.chrome, tint: theme.ambient, kind: theme.motion }
+        Self { background: palette.background, chrome: palette.chrome, tint: theme.ambient, wave_colors: theme.waves, kind: theme.motion }
     }
 }
 
@@ -93,7 +94,7 @@ impl AmbientLayer {
         let previous = self.render_style();
         let changed = self.style.background != next.background
             || self.style.chrome != next.chrome || self.style.tint != next.tint
-            || self.style.kind != next.kind;
+            || self.style.wave_colors != next.wave_colors || self.style.kind != next.kind;
         self.enabled = !reduced;
         self.style = next;
         if reduced || !self.active { self.fade = None; }
@@ -148,6 +149,8 @@ impl AmbientLayer {
             background: mix(fade.from.background, self.style.background, t),
             chrome: mix(fade.from.chrome, self.style.chrome, t),
             tint: std::array::from_fn(|i| mix(fade.from.tint[i], self.style.tint[i], t)),
+            wave_colors: std::array::from_fn(|i| std::array::from_fn(|j|
+                mix(fade.from.wave_colors[i][j], self.style.wave_colors[i][j], t))),
             kind: self.style.kind,
         }
     }
@@ -206,8 +209,8 @@ fn ink(color: u32, opacity: f32) -> gpui::Rgba {
 fn paint(bounds: Bounds<Pixels>, style: PaintStyle, seconds: f32, strength: f32, window: &mut Window) {
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if w < 1.0 || h < 1.0 { return; }
-    window.paint_quad(fill(bounds, linear_gradient(156.0, linear_color_stop(rgb(style.background), 0.0),
-        linear_color_stop(rgb(style.chrome), 1.0))));
+    window.paint_quad(fill(bounds, rgb(style.background)));
+    paint_halos(bounds, style.tint, seconds, window);
     if strength <= 0.001 { return; }
 
     match style.kind {
@@ -217,32 +220,101 @@ fn paint(bounds: Bounds<Pixels>, style: PaintStyle, seconds: f32, strength: f32,
     }
 }
 
-/// Three broad ribbons and their delicate edges, capped at a small fixed path budget.
+/// Approximate the three CSS radial+Gaussian halos with bounded, softly stacked disks.
+fn paint_halos(bounds: Bounds<Pixels>, colors: [u32; 3], seconds: f32, window: &mut Window) {
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let drift = |period: f32| ease(1.0 - ((seconds / period).rem_euclid(2.0) - 1.0).abs());
+    let a = drift(34.0);
+    let b = drift(41.0);
+    let c = drift(47.0);
+    let glows = [
+        (w * (0.14 + 0.10 * a), -0.22 * w + 0.26 * w + 0.08 * h * a, w * (0.30 + 0.045 * a), 0.152),
+        (w * (0.91 - 0.12 * b), 0.04 * h + 0.23 * w + 0.14 * h * b, w * (0.28 - 0.028 * b), 0.103),
+        (w * (0.52 - 0.08 * c), h + 0.08 * w - 0.10 * h * c, w * (0.35 + 0.035 * c), 0.076),
+    ];
+    for ((cx, cy, radius, opacity), tint) in glows.into_iter().zip(colors) {
+        for layer in (1..=12).rev() {
+            let r = radius * (layer as f32 / 12.0).max(0.05);
+            let mut disk = PathBuilder::fill();
+            for k in 0..24 {
+                let theta = std::f32::consts::TAU * k as f32 / 24.0;
+                let p = bounds.origin + point(px(cx + theta.cos() * r), px(cy + theta.sin() * r));
+                if k == 0 { disk.move_to(p); } else { disk.line_to(p); }
+            }
+            disk.close();
+            if let Ok(path) = disk.build() {
+                let alpha = opacity * (layer as f32 / 12.0) / 6.5;
+                window.paint_path(path, ink(tint, alpha));
+            }
+        }
+    }
+}
+
+/// Tauri's fixed-size default silk schedule (src/lib/waves.ts), in logical pixels.
+#[derive(Clone, Copy)]
+struct Silk {
+    i: f32,
+    elapsed: f32,
+    progress: f32,
+}
+
+impl Silk {
+    fn new(band: usize, seconds: f32) -> Self {
+        let i = band as f32;
+        let elapsed = 14.0 + seconds;
+        Self { i, elapsed, progress: (elapsed / (38.0 + i * 9.0) + i / 3.0).rem_euclid(1.0) }
+    }
+
+    fn envelope(self) -> f32 {
+        (self.progress / 0.12).min((1.0 - self.progress) / 0.55).clamp(0.0, 1.0)
+    }
+
+    fn y(self, strand: usize, x: f32, height: f32) -> f32 {
+        let eased = 1.0 - (1.0 - self.progress).powf(2.2);
+        let center = 44.0 + eased * ((0.78 + self.i * 0.06) * height - 44.0);
+        let offset = strand as f32 / 17.0 - 0.5;
+        let frequency = (0.9 + self.i * 0.25) * std::f32::consts::TAU / 1000.0;
+        let phase = self.i * 2.1;
+        let speed = (0.22 + self.i * 0.05) * if self.i == 1.0 { -1.0 } else { 1.0 };
+        let wave = (x * frequency + self.elapsed * speed + phase + offset * 1.6).sin();
+        let ripple = (x * frequency * 2.4 - self.elapsed * speed * 1.3 + phase * 0.7 + offset * 2.4).sin();
+        center + offset * (70.0 + self.i * 26.0) * (0.15 + 0.85 * eased)
+            + (34.0 + self.i * 10.0) * 0.85 * (0.35 + 0.65 * eased) * (wave + ripple * 0.28)
+    }
+
+    fn alpha(self, strand: usize) -> f32 {
+        let offset = (strand as f32 / 17.0 - 0.5).abs();
+        (0.34 - self.i * 0.04) * 0.79 * self.envelope() * (1.0 - offset * 1.5).powf(1.4)
+    }
+}
+
 fn ribbons(bounds: Bounds<Pixels>, style: PaintStyle, t: f32, strength: f32, window: &mut Window) {
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let samples = (w / 20.0).ceil().clamp(2.0, 128.0) as usize;
     let aurora = style.kind == MotionKind::Aurora;
-    let begin = if aurora { 0.15 } else { 0.43 };
-    let swell = if aurora { 0.15 } else { 0.10 };
-    for band in 0..3 {
-        let phase = t * (0.20 + band as f32 * 0.06) + band as f32 * 1.35;
-        let color = style.tint[band];
-        for detail in 0..4 {
-            let origin = begin + band as f32 * 0.16 + detail as f32 * 0.008;
-            let stroke = if detail == 0 { if aurora { 72.0 } else { 47.0 } } else { 1.05 };
-            let alpha = if detail == 0 { 0.07 } else { 0.15 - detail as f32 * 0.024 };
-            let mut path = PathBuilder::stroke(px(stroke));
-            for step in 0..=28 {
-                let x = step as f32 / 28.0;
-                let y = origin + (x * 5.0 + phase).sin() * swell
-                    + (x * 8.0 - phase * 0.7).sin() * 0.030;
-                let pt = bounds.origin + point(px(x * w), px(y * h));
-                if step == 0 { path.move_to(pt); } else { path.line_to(pt); }
+    for (band, [first, last]) in style.wave_colors.into_iter().enumerate() {
+        let silk = Silk::new(band, t);
+        if silk.envelope() <= 0.01 { continue; }
+        let mut stroke = |strand, width: f32, alpha: f32| {
+            if alpha <= 0.004 { return; }
+            let mut p = PathBuilder::stroke(px(width));
+            for i in 0..=samples {
+                let x = i as f32 * w / samples as f32;
+                let mut y = silk.y(strand, x, h);
+                if aurora { y = y * 0.7 - h * 0.07; }
+                let at = bounds.origin + point(px(x), px(y));
+                if i == 0 { p.move_to(at); } else { p.line_to(at); }
             }
-            if let Ok(path) = path.build() {
-                let grad = linear_gradient(92.0, linear_color_stop(ink(color, alpha * strength), 0.0),
-                    linear_color_stop(ink(style.tint[(band + 1) % 3], alpha * strength * 0.16), 1.0));
-                window.paint_path(path, grad);
+            if let Ok(path) = p.build() {
+                window.paint_path(path, linear_gradient(90.0, linear_color_stop(ink(first, alpha), 0.0),
+                    linear_color_stop(ink(last, alpha), 1.0)));
             }
+        };
+        for blur in [1.35, 1.0, 0.65] {
+            stroke(9, (70.0 + band as f32 * 26.0) * 0.55 * blur, silk.alpha(9) * strength * 0.08);
+        }
+        for strand in 0..18 {
+            stroke(strand, 1.1, silk.alpha(strand) * strength);
         }
     }
 }
@@ -303,7 +375,7 @@ mod tests {
         clock.resume(start + Duration::from_secs(10));
         assert_eq!(clock.tick(start + Duration::from_secs(12)), MAX_STEP);
         assert_eq!(clock.elapsed, FRAME + MAX_STEP);
-        assert!(FRAME >= Duration::from_millis(33));
+        assert_eq!(FRAME, Duration::from_millis(25));
     }
 
     #[test]
@@ -313,6 +385,15 @@ mod tests {
         assert!(!should_run(true, false, MotionKind::Aurora, true));
         assert!(!should_run(true, true, MotionKind::None, false));
         assert!(should_run(true, true, MotionKind::None, true));
+    }
+
+    #[test]
+    fn silk_matches_reference_geometry_and_envelope_at_fixed_phase() {
+        let band = Silk::new(0, 0.0);
+        assert!((band.progress - 14.0 / 38.0).abs() < 0.00001);
+        assert!(band.alpha(9) > 5.0 * band.alpha(0));
+        assert!(band.y(9, 500.0, 860.0).is_finite());
+        assert_ne!(band.y(9, 0.0, 860.0), band.y(9, 1360.0, 860.0));
     }
 
     #[test]

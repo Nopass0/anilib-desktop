@@ -12,6 +12,7 @@ pub(super) struct Theme {
     pub text: [u32; 3],
     pub accent: [u32; 3],
     pub ambient: [u32; 3],
+    pub waves: [[u32; 2]; 3],
     pub motion: MotionKind,
 }
 

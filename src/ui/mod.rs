@@ -4,6 +4,7 @@ mod ambient;
 mod chrome;
 mod catalog_filters;
 mod downloads_page;
+mod feed_filter;
 mod icons;
 mod pages;
 mod posters;
@@ -11,6 +12,7 @@ mod routing;
 mod prefs;
 mod theme_presets;
 mod themes;
+mod title_context_menu;
 mod title_page;
 
 use std::{
@@ -34,6 +36,8 @@ use themes::{Palette, Theme};
 use ambient::{AmbientLayer, Scene};
 
 pub const LOGO_PATH: &str = "anilib.png";
+const HALO_PATH: &str = "soft-halo.svg";
+const HALO: &[u8] = include_bytes!("../../assets/soft-halo.svg");
 const LOGO: &[u8] = include_bytes!("../../assets/anilib.png");
 
 /// Compile the canonical app logo and monochrome controls into the native app.
@@ -43,6 +47,8 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(if path == LOGO_PATH {
             Some(Cow::Borrowed(LOGO))
+        } else if path == HALO_PATH {
+            Some(Cow::Borrowed(HALO))
         } else {
             icons::asset(path).map(|text| Cow::Owned(text.into_bytes()))
         })
@@ -50,7 +56,7 @@ impl AssetSource for Assets {
 
     fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
         Ok(if path.is_empty() {
-            std::iter::once(LOGO_PATH).chain(icons::NAMES.iter().copied()).map(Into::into).collect()
+            [LOGO_PATH, HALO_PATH].into_iter().chain(icons::NAMES.iter().copied()).map(Into::into).collect()
         } else {
             vec![]
         })
@@ -86,6 +92,8 @@ pub(crate) struct WindowState {
     posters: posters::Posters,
     page_focus: FocusHandle,
     search_focus: FocusHandle,
+    title_menu_focus: FocusHandle,
+    title_menu: Option<title_context_menu::TitleContextMenu>,
     account: Option<AnyView>,
     history: History,
     search: String,
@@ -105,6 +113,7 @@ pub(crate) struct WindowState {
     catalog_year_draft: Option<(bool, String)>,
     generation: u64,
     home_slide: usize,
+    home_filter: feed_filter::FeedFilter,
     latest: Arc<AtomicU64>,
     slots: Arc<tokio::sync::Semaphore>,
     content: Content,
@@ -168,6 +177,8 @@ pub(crate) fn open(
                 let mut state = WindowState {
                     runtime, api, posters: posters::Posters::new(), page_focus, account,
                     search_focus: cx.focus_handle().tab_stop(true),
+                    title_menu_focus: cx.focus_handle(),
+                    title_menu: None,
                     history: History::default(),
                     search: String::new(),
                     theme: appearance.theme,
@@ -184,7 +195,7 @@ pub(crate) fn open(
                     catalog_from_focus: cx.focus_handle().tab_stop(true),
                     catalog_to_focus: cx.focus_handle().tab_stop(true),
                     catalog_year_draft: None,
-                    generation: 0, home_slide: 0,
+                    generation: 0, home_slide: 0, home_filter: feed_filter::FeedFilter::All,
                     latest: Arc::new(AtomicU64::new(0)),
                     slots: Arc::new(tokio::sync::Semaphore::new(2)),
                     content: Content::Loading,
@@ -327,6 +338,7 @@ impl WindowState {
     }
 
     fn load_route(&mut self, cx: &mut Context<Self>) {
+        self.title_menu = None;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.latest.store(generation, Ordering::Relaxed);
@@ -486,7 +498,7 @@ impl Render for WindowState {
         } else {
             page.into_any_element()
         };
-        div().size_full().flex().flex_col()
+        div().relative().size_full().flex().flex_col()
             .text_color(rgb(p.text)).text_size(px(14.0))
             .font_family(crate::native_fonts::family(cx))
             .track_focus(&self.page_focus)
@@ -495,5 +507,6 @@ impl Render for WindowState {
             .child(div().flex().flex_1().min_h_0()
                 .child(self.rail(cx))
                 .child(page))
+            .when_some(self.title_menu_overlay(window, cx), |d, menu| d.child(menu))
     }
 }

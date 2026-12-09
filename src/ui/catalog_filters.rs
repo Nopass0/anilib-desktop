@@ -50,7 +50,7 @@ impl WindowState {
         let selected = request.options.sort.unwrap_or_default();
         let asc = request.options.ascending == Some(true);
         let options = div().absolute().top(px(34.0)).right_0().min_w(px(168.0)).p_1().flex().flex_col()
-            .rounded(px(10.0)).bg(rgb(p.panel)).border_1().border_color(rgb(p.border)).shadow_lg()
+            .rounded(px(10.0)).bg(gpui::rgba(0xffffff09)).border_1().border_color(rgb(p.border)).shadow_lg()
             .children(CatalogSort::ALL.into_iter().enumerate().map(|(i, sort)| {
                 div().id(("catalog-sort-choice", i)).tab_stop(true).h(px(28.0)).px_2().rounded_md()
                     .flex().items_center().justify_between().gap_2().cursor_pointer().text_sm()

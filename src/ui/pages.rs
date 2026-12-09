@@ -6,8 +6,10 @@ use gpui::{Animation, AnimationExt as _, AnyElement, Context, Div, Stateful, Win
 use super::{
     Content, Palette, WindowState,
     themes::{self, Theme},
+    feed_filter::FeedFilter,
     chrome::{icon, text_button},
     routing::{Route, Section},
+    title_context_menu::{card_activation, right_click, title_card},
 };
 
 fn heading(title: &'static str, subtitle: &'static str, p: Palette) -> Div {
@@ -16,9 +18,9 @@ fn heading(title: &'static str, subtitle: &'static str, p: Palette) -> Div {
         .child(div().text_sm().text_color(rgb(p.muted)).child(subtitle))
 }
 
-fn panel(p: Palette) -> Div {
+fn panel(_p: Palette) -> Div {
     div().flex().flex_col().gap_3().rounded(px(14.0)).p_4()
-        .bg(rgb(p.panel)).border_1().border_color(rgb(p.border))
+        .bg(gpui::rgba(0xffffff09)).border_1().border_color(gpui::rgba(0xffffff14))
 }
 
 fn message(title: &'static str, description: &'static str, p: Palette) -> Div {
@@ -33,9 +35,17 @@ fn poster_width(available: f32) -> f32 {
     ((available + 14.0) / columns - 14.0).floor().max(142.0)
 }
 
-fn poster_badge(text: String) -> Div {
-    div().px_2().py_1().rounded_full().bg(gpui::rgba(0x15141be8)).text_xs()
-        .text_color(rgb(0xffffff)).child(text)
+fn badge_surface() -> Div {
+    div().flex().items_center().h(px(19.0)).gap_1().px(px(6.0)).rounded(px(5.0))
+        .border_1().border_color(gpui::rgba(0xffffff1a)).bg(gpui::rgba(0x1010128c))
+        .text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xffffff))
+}
+
+fn poster_badge(text: String) -> Div { badge_surface().child(text) }
+
+fn release_year(label: &str) -> Option<&str> {
+    label.as_bytes().windows(4).position(|bytes| bytes.iter().all(u8::is_ascii_digit))
+        .and_then(|index| label.get(index..index + 4))
 }
 
 #[cfg(test)]
@@ -44,6 +54,7 @@ fn grid_tracks_leave_room_for_gaps_and_fit_a_small_window() {
     assert_eq!(poster_width(142.0), 142.0);
     assert_eq!(poster_width(300.0), 143.0);
     assert_eq!(poster_width(980.0), 151.0);
+    assert_eq!(release_year("Весна 2026"), Some("2026"));
 }
 
 impl WindowState {
@@ -99,11 +110,14 @@ impl WindowState {
         let palette = self.palette();
         let swatch = theme.palette();
         let active = theme.id == self.theme.id;
-        let preview = div().w_full().h(px(86.0)).rounded(px(10.0)).overflow_hidden()
+        let preview = div().relative().w_full().h(px(86.0)).rounded(px(10.0)).overflow_hidden()
             .border_1().border_color(if active { rgb(palette.text).into() } else { gpui::rgba(0xffffff1a) })
             .when(active, |d| d.border_2())
-            .bg(linear_gradient(128.0, linear_color_stop(rgb(swatch.hero_start), 0.0),
-                linear_color_stop(rgb(swatch.hero_end), 1.0)))
+            .bg(rgb(swatch.background))
+            .child(gpui::svg().path(super::HALO_PATH).absolute().top(px(-26.0)).left(px(-18.0))
+                .size(px(82.0)).text_color(gpui::rgba((theme.ambient[0] << 8) | 128)))
+            .child(gpui::svg().path(super::HALO_PATH).absolute().bottom(px(-25.0)).right(px(-24.0))
+                .size(px(78.0)).text_color(gpui::rgba((theme.ambient[1] << 8) | 89)))
             .child(div().h(px(12.0)).w_full().bg(gpui::rgba(0xffffff0f)).border_b_1()
                 .border_color(gpui::rgba(0xffffff14)))
             .child(div().flex().mx(px(10.0)).mt(px(10.0)).gap(px(5.0))
@@ -156,15 +170,15 @@ impl WindowState {
 
         const SECTIONS: [(&str, &str, &str); 10] = [
             ("Оформление", "Оформление", "theme"),
-            ("Интерфейс", "Интерфейс", "settings"),
-            ("Просмотр", "Просмотр и загрузка", "downloads"),
-            ("Субтитры", "Субтитры", "lists"),
+            ("Интерфейс", "Интерфейс", "layout-grid"),
+            ("Просмотр", "Просмотр и загрузка", "circle-play"),
+            ("Субтитры", "Субтитры", "captions"),
             ("Клипы", "Клипы", "clips"),
             ("Параллакс", "3D-параллакс, апскейл и дорисовка фона", "spark"),
-            ("Хранилище", "Хранилище и уведомления", "downloads"),
-            ("Распознавание", "Распознавание надписей (OCR)", "search"),
+            ("Хранилище", "Хранилище и уведомления", "hard-drive"),
+            ("Распознавание", "Распознавание надписей (OCR)", "scan-text"),
             ("Клавиши", "Горячие клавиши приложения", "keyboard"),
-            ("Аккаунт", "Аккаунт", "account"),
+            ("Аккаунт", "Аккаунт", "user-round"),
         ];
 
         let p = self.palette();
@@ -244,6 +258,7 @@ impl WindowState {
                         .children([
                             ("Поиск аниме", "Ctrl + K"), ("Назад / вперёд", "Alt + ← / →"),
                             ("Сменить фокус", "Tab / Shift + Tab"), ("Открыть эту справку", "F1"),
+                            ("Меню тайтла", "Shift + F10"),
                         ].map(|(label, key)| row(label, "", div().px_2().py_1().rounded_md()
                             .text_xs().bg(rgb(p.control)).text_color(rgb(p.muted)).child(key).into_any_element()))),
                     9 => card(glyph, (*name).into())
@@ -262,7 +277,7 @@ impl WindowState {
                 body.flex_none()
             }));
         div().id("settings-layout").w_full().h_full().min_w_0().min_h_0().flex_1()
-            .pt(px(18.0)).pr(px(24.0)).pl(px(8.0)).flex().justify_center()
+            .pt(px(14.0)).pr(px(24.0)).pl(px(8.0)).flex()
             .child(div().w_full().max_w(px(1100.0)).min_h_0().flex().flex_col().gap(px(18.0))
                 .child(div().flex_none().my(px(4.0)).text_size(px(21.0)).font_weight(FontWeight::SEMIBOLD)
                     .child("Настройки"))
@@ -273,7 +288,11 @@ impl WindowState {
     fn latest_feature(&self, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.palette();
         let compact = f32::from(window.viewport_size().width) < 760.0;
-        let height = if compact { 310.0 } else { 380.0 };
+        let viewport = f32::from(window.viewport_size().width);
+        let height = (viewport * 0.34).clamp(320.0, 520.0);
+        let inset = (viewport * 0.03).clamp(24.0, 56.0);
+        let portrait = (viewport * 0.13).clamp(150.0, 250.0);
+        let gap = (viewport * 0.024).clamp(20.0, 44.0);
         let frame = div().relative().w_full().h(px(height)).rounded(px(20.0))
             .overflow_hidden().border_1().border_color(rgb(p.border)).bg(rgb(p.panel));
         let Content::Feed(page) = &self.content else { return frame; };
@@ -281,14 +300,13 @@ impl WindowState {
         if count == 0 { return frame; }
         let index = self.home_slide % count;
         let current = &page.items[index];
-        let title = Box::new(current.clone());
-        let keyboard_title = title.clone();
+        let title = std::rc::Rc::new(current.clone());
         let art = super::posters::url(current).and_then(|key| self.posters.images.get(key).cloned());
-        let art_layer = art.as_ref().map(|art| {
-            let backdrop = gpui::img(art.clone()).absolute().size_full().object_fit(gpui::ObjectFit::Cover);
+        let art_layer = super::posters::url(current).and_then(|key| self.posters.soft_heroes.get(key)).map(|art| {
+            let backdrop = gpui::img(art.clone()).absolute().size_full().rounded(px(20.0)).object_fit(gpui::ObjectFit::Fill);
             if !self.reduce_motion && window.is_window_active() {
                 backdrop.with_animation(("hero-art", index),
-                    Animation::new(std::time::Duration::from_millis(360)).with_easing(gpui::ease_in_out),
+                    Animation::new(std::time::Duration::from_millis(900)).with_easing(gpui::ease_in_out),
                     |art, progress| art.opacity(progress)).into_any_element()
             } else { backdrop.into_any_element() }
         });
@@ -309,30 +327,25 @@ impl WindowState {
                     }
                 }))
         };
-        let info = div().min_w_0().max_w(px(530.0)).flex().flex_col().gap_3()
+        let info = div().min_w_0().max_w(px(820.0)).flex().flex_col().gap_3()
             .child(div().flex().flex_wrap().gap_2()
                 .child(poster_badge("Новинка".into()))
                 .when_some(current.kind.as_ref().filter(|v| !v.label.is_empty()), |d, format| d.child(poster_badge(format.label.clone())))
                 .when_some(badge, |d, badge| d.child(poster_badge(badge))))
-            .child(div().text_size(px(if compact { 26.0 } else { 37.0 })).text_color(rgb(0xffffff))
+            .child(div().text_size(px((viewport * 0.028).clamp(26.0, 54.0))).text_color(rgb(0xffffff))
                 .font_weight(gpui::FontWeight::BOLD).child(catalog::localized(current).to_owned()))
-            .child(div().child(text_button("latest-feature", "Подробнее", p)
-                .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::Details(title.clone()), w, cx)))
-                .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, w, cx| {
-                    if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        s.navigate(Route::Details(keyboard_title.clone()), w, cx);
-                    }
-                }))));
-        frame.when_some(art_layer, |d, picture| d.child(picture))
+            .child(div().flex().child(card_activation(
+                text_button("latest-feature", "Подробнее", p).gap_2().child(icon("info", p.text, 15.0)),
+                title.clone(), false, cx,
+            )));
+        right_click(frame, title, false, cx).when_some(art_layer, |d, picture| d.child(picture))
             .child(div().absolute().size_full().bg(linear_gradient(90.0,
                 linear_color_stop(gpui::rgba(0x100e15fa), 0.0),
                 linear_color_stop(gpui::rgba(0x100e154a), 1.0))))
-            .child(div().absolute().top_0().bottom_0().left(px(if compact { 52.0 } else { 65.0 }))
-                .right(px(if compact { 52.0 } else { 65.0 })).flex().items_center().gap_5()
-                .when(!compact, |d| d.child(div().w(px(170.0)).h(px(255.0)).flex_none().rounded(px(16.0))
+            .child(div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).flex().items_center().gap(px(gap))
+                .when(!compact, |d| d.child(div().w(px(portrait)).h(px(portrait * 1.5)).flex_none().rounded(px(14.0))
                     .overflow_hidden().bg(rgb(p.control)).border_1().border_color(rgb(p.border))
-                    .when_some(art, |d, image| d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)))))
+                    .when_some(art, |d, image| d.child(gpui::img(image).size_full().rounded(px(14.0)).object_fit(gpui::ObjectFit::Fill)))))
                 .child(info))
             .when(count > 1, |d| d
                 .child(div().absolute().top(px(height / 2.0 - 18.0)).left(px(10.0)).child(arrow("hero-before", "‹", false)))
@@ -359,6 +372,7 @@ impl WindowState {
         let width = ((available + 10.0) / columns - 10.0).floor();
         let mut groups: Vec<(&str, Vec<(usize, &anilib_native::api::models::AnimeSummary)>)> = Vec::new();
         for (i, item) in data.items.iter().enumerate() {
+            if !self.home_filter.has_episodes(item) { continue; }
             let day = item.last_item_at.as_deref().and_then(|iso| iso.get(..10))
                 .filter(|day| day.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
                 .unwrap_or("Недавние обновления");
@@ -371,35 +385,48 @@ impl WindowState {
             div().flex().flex_col().gap_2()
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_sm().text_color(rgb(p.muted)).child(day.to_owned()))
                 .child(div().flex().flex_wrap().gap(px(10.0)).children(rows.into_iter().map(|(i, item)| {
-                    let title = Box::new(item.clone());
-                    let key_title = title.clone();
                     let art = super::posters::url(item).and_then(|key| self.posters.images.get(key).cloned());
-                    let mut episodes = item.metadata.as_ref().and_then(|metadata| metadata.latest_items.as_ref())
-                        .map(|latest| latest.items.iter().rev().map(|ep| ep.number.as_str())
-                            .filter(|number| !number.trim().is_empty()).take(6).collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    episodes.reverse();
-                    episodes.dedup();
-                    div().id(("episode-feed-item", i)).tab_stop(true).w(px(width)).flex_none()
+                    let episodes = self.home_filter.numbers(item);
+                    let start = episodes.len().saturating_sub(6);
+                    let card = div().id(("episode-feed-item", i)).tab_stop(true).w(px(width)).flex_none()
                         .flex().gap_3().p_2().rounded(px(12.0)).border_1().border_color(rgb(p.border))
-                        .bg(rgb(p.panel)).hover(|d| d.bg(rgb(p.control))).focus(|d| d.border_color(rgb(p.accent)))
+                        .bg(gpui::rgba(0xffffff09)).hover(|d| d.bg(gpui::rgba(0xffffff13))).focus(|d| d.border_color(rgb(p.accent)))
                         .cursor_pointer()
                         .child(div().w(px(56.0)).h(px(80.0)).flex_none().rounded(px(8.0)).overflow_hidden().bg(rgb(p.control))
-                            .when_some(art, |d, image| d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))))
+                            .when_some(art, |d, image| d.child(gpui::img(image).size_full().rounded(px(8.0)).object_fit(gpui::ObjectFit::Fill))))
                         .child(div().min_w_0().flex_1().flex().flex_col().gap_2()
                             .child(div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(catalog::localized(item).to_owned()))
                             .child(div().truncate().text_xs().text_color(rgb(p.muted))
                                 .child(item.kind.as_ref().map(|value| value.label.clone()).unwrap_or_default()))
                             .child(div().flex().flex_wrap().gap_1()
-                                .children(episodes.into_iter().map(|episode| poster_badge(format!("Серия {episode}"))))))
-                        .on_click(cx.listener(move |state, _, w, cx| state.navigate(Route::Details(title.clone()), w, cx)))
-                        .on_key_down(cx.listener(move |state, event: &gpui::KeyDownEvent, w, cx| {
-                            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation(); state.navigate(Route::Details(key_title.clone()), w, cx);
-                            }
-                        }))
+                                .children(episodes[start..].iter().map(|episode| poster_badge(format!("Серия {episode}"))))));
+                    title_card(card, item, false, cx)
                 })))
         }))
+    }
+
+    /// Use the same translation scopes as the Tauri feed, without filtering the carousel.
+    fn home_translation_controls(&self, cx: &Context<Self>) -> Div {
+        let p = self.palette();
+        div().flex().items_center().p(px(3.0)).gap_1().rounded(px(8.0))
+            .bg(gpui::rgba(0xffffff09)).border_1().border_color(gpui::rgba(0xffffff14))
+            .children(FeedFilter::ITEMS.into_iter().map(|(key, item, label, glyph)| {
+                let active = self.home_filter == item;
+                div().id(key).tab_stop(true).h(px(23.0)).px_2().rounded(px(5.0)).flex().gap_1()
+                    .items_center().cursor_pointer()
+                    .text_size(px(12.0)).text_color(rgb(if active { p.text } else { p.muted }))
+                    .when(active, |d| d.bg(gpui::rgba(0xffffff14)))
+                    .hover(|d| d.bg(gpui::rgba(0xffffff1c)))
+                    .when_some(glyph, |d, glyph| d.child(icon(glyph, p.muted, 13.0))).child(label)
+                    .on_click(cx.listener(move |state, _, _, cx| { state.home_filter = item; cx.notify(); }))
+                    .on_key_down(cx.listener(move |state, event: &gpui::KeyDownEvent, _, cx| {
+                        if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            state.home_filter = item;
+                            cx.notify();
+                        }
+                    }))
+            }))
     }
 
     pub(super) fn feed(&self, section: Section, page: u32, query: &str, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -412,7 +439,8 @@ impl WindowState {
             div().child(self.latest_feature(window, cx)).child(div().flex().items_center().gap_3().mt(px(23.0)).mb(px(16.0))
                 .child(div().size(px(28.0)).rounded_md().flex().items_center().justify_center()
                     .bg(rgb(p.panel)).child(icon("spark", p.accent, 17.0)))
-                .child(div().text_size(px(21.0)).font_weight(gpui::FontWeight::BOLD).child("Вся лента")))
+                .child(div().flex_1().text_size(px(21.0)).font_weight(gpui::FontWeight::BOLD).child("Вся лента"))
+                .child(self.home_translation_controls(cx)))
         } else if section == Section::Catalog { div() } else { header };
         let body = match &self.content {
             Content::Feed(data) if data.items.is_empty() => message("Ничего не найдено",
@@ -424,41 +452,47 @@ impl WindowState {
                 let width = poster_width(available);
                 let grid = div().flex().flex_wrap().gap_x(px(14.0)).gap_y(px(20.0))
                     .children(data.items.iter().enumerate().map(|(i, entry)| {
-                        let title = Box::new(entry.clone());
-                        let keyboard_title = title.clone();
                         let name = catalog::localized(entry).to_owned();
                         let kind = entry.kind.as_ref().map(|kind| kind.label.as_str()).filter(|value| !value.trim().is_empty());
-                        let year = entry.release_date_string.as_deref().filter(|value| !value.trim().is_empty());
+                        let year = entry.release_date_string.as_deref().and_then(release_year);
+                        let meta = [kind, year].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                        let ongoing = entry.status.as_ref().is_some_and(|status| status.id == 1);
                         let score = entry.rating.as_ref().and_then(|rate| {
                             let score = if rate.average_formated.is_empty() { &rate.average } else { &rate.average_formated };
                             score.replace(',', ".").parse::<f32>().ok().filter(|value| *value > 0.0 && *value <= 10.0)
-                                .map(|_| score.as_str())
+                                .map(|number| format!("{number:.1}"))
                         });
-                        let image = super::posters::url(entry).and_then(|key| self.posters.images.get(key).cloned());
+                        let image = super::posters::catalog_url(entry).and_then(|key| self.posters.images.get(key).cloned());
                         let cover = div().relative().w_full().h(px(width * 1.5)).overflow_hidden()
-                            .rounded(px(13.0)).border_1().border_color(rgb(p.border))
+                            .rounded(px(12.0)).border_1().border_color(gpui::rgba(0xffffff14))
                             .bg(linear_gradient(132.0, linear_color_stop(rgb(p.hero_start), 0.0),
                                 linear_color_stop(rgb(p.hero_end), 1.0)))
                             .child(div().absolute().size_full().flex().items_center().justify_center()
                                 .child(icon("clips", p.muted, 23.0)))
-                            .when_some(image, |cover, image| cover.child(gpui::img(image).absolute().size_full().object_fit(gpui::ObjectFit::Cover)))
-                            .child(div().absolute().top(px(8.0)).right(px(8.0))
-                                .when_some(score, |overlay, score| overlay.child(poster_badge(format!("★ {score}")))))
-                            .child(div().absolute().bottom(px(8.0)).left(px(8.0)).right(px(8.0)).flex().gap_1().flex_wrap()
-                                .when_some(kind, |overlay, text| overlay.child(poster_badge(text.to_owned())))
-                                .when_some(year, |overlay, text| overlay.child(poster_badge(text.to_owned()))));
-                        div().id(("anime-card", i)).tab_stop(true).flex_none()
-                            .w(px(width)).flex().flex_col().gap_2().rounded(px(12.0)).cursor_pointer()
-                            .hover(|s| s.text_color(rgb(p.accent))).focus(|s| s.text_color(rgb(p.accent)))
+                            .when_some(image, |cover, image| cover.child(gpui::img(image).absolute().size_full().rounded(px(12.0)).object_fit(gpui::ObjectFit::Fill)))
+                            .child(div().absolute().top(px(9.0)).left(px(9.0)).right(px(9.0))
+                                .flex().justify_between().gap_1()
+                                .child(div().when_some(score, |d, score| d.child(badge_surface()
+                                    .child(icon("star-filled", 0xffffff, 11.0)).child(score))))
+                                .when(ongoing, |d| d.child(badge_surface().border_color(gpui::rgba(0xffffff00))
+                                    .bg(linear_gradient(90.0, linear_color_stop(rgb(p.accent), 0.0),
+                                        linear_color_stop(rgb(p.accent_end), 1.0)))
+                                    .text_color(rgb(0x141320)).child("Онгоинг"))))
+                            .child(div().id(("poster-hover", i)).absolute().size_full().flex()
+                                .justify_center().items_center().opacity(0.0)
+                                .group_hover("catalog-poster", |s| s.opacity(1.0))
+                                .child(div().size(px(42.0)).rounded_full().bg(gpui::rgba(0xffffff29))
+                                    .border_1().border_color(gpui::rgba(0xffffff33))
+                                    .flex().justify_center().items_center().child(icon("play-filled", 0xffffff, 22.0))));
+                        let card = div().id(("anime-card", i)).group("catalog-poster").tab_stop(true).flex_none()
+                            .w(px(width)).flex().flex_col().gap(px(9.0)).rounded(px(12.0)).cursor_pointer()
+                            .hover(|s| s.text_color(rgb(0xffffff))).focus(|s| s.text_color(rgb(0xffffff)))
                             .child(cover)
-                            .child(div().text_sm().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
-                            .on_click(cx.listener(move |s, _, w, cx| s.navigate(Route::Details(title.clone()), w, cx)))
-                            .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, w, cx| {
-                                if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    cx.stop_propagation();
-                                    s.navigate(Route::Details(keyboard_title.clone()), w, cx);
-                                }
-                            }))
+                            .child(div().text_size(px(12.5)).line_height(px(16.25)).line_clamp(2)
+                                .font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+                            .when(!meta.is_empty(), |d| d.child(div().mt(px(-5.0)).text_size(px(11.5))
+                                .text_color(rgb(p.dim)).child(meta)));
+                        title_card(card, entry, true, cx)
                     }));
                 let list = if section == Section::Latest { self.episode_feed(data, window, cx) } else { grid };
                 div().child(list).child(div().mt_4().flex().gap_3().items_center().justify_center()

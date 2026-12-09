@@ -55,7 +55,8 @@ fn icon_button(
         .border_1().border_color(rgb(p.chrome))
         .when(enabled, |button| button.cursor_pointer().hover(|s| s.bg(rgb(p.control)))
             .focus(|s| s.border_color(rgb(p.accent))).tooltip(tooltip(label, p)))
-        .child(icon(glyph, if enabled { p.muted } else { p.dim }, 15.0))
+        .child(icon(glyph, if enabled { p.muted } else { p.dim },
+            if matches!(glyph, "dice" | "keyboard") { 16.0 } else { 15.0 }))
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +75,12 @@ fn window_button(
         .flex().items_center().justify_center().cursor_pointer()
         .border_1().border_color(rgb(p.chrome)).hover(move |s| s.bg(rgb(hover)))
         .focus(|s| s.border_color(rgb(p.accent))).tooltip(tooltip(label, p))
-        .child(icon(glyph, p.muted, if glyph == "maximize" { 14.0 } else { 16.0 }))
+        .child(icon(glyph, p.muted, match glyph {
+            "maximize" => 12.0,
+            "restore" => 13.0,
+            "close" => 17.0,
+            _ => 16.0,
+        }))
         .on_click(move |_, window, _cx| {
             #[cfg(windows)]
             windows_caption::activate(window, action);
@@ -140,7 +146,7 @@ impl WindowState {
             .rounded(px(8.0)).bg(rgb(p.control)).border_1().hover(|s| s.bg(rgb(p.hover)))
             .border_color(rgb(if search_focused { p.accent } else { p.border }))
             .cursor(gpui::CursorStyle::IBeam)
-            .child(icon("search", p.dim, 15.0))
+            .child(icon("search", p.dim, 16.0))
             .child(div().min_w_0().flex_1().truncate().text_size(px(13.0))
                 .text_color(rgb(if search_empty { p.dim } else { p.text }))
                 .child(if search_empty { "Поиск аниме…".to_owned() } else { self.search.clone() }))
@@ -175,7 +181,7 @@ impl WindowState {
                     linear_color_stop(rgb(p.accent_end), 1.0))))
                 .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Appearance, w, cx))))
             .child(text_button("title-account", "Аккаунт", p).h(px(27.0)).gap_1().px_2().flex_none()
-                .child(icon("account", p.muted, 14.0))
+                .child(icon("account", p.muted, 15.0))
                 .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))
             .when(controls, |b| {
                 b.child(div().ml_2().h_full().flex().flex_none().items_center()
