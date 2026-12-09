@@ -11,13 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d21ce796e576c1d239578d7c7c609c426056d2dd
+          ref: b5dd21ba6bdea0fd3254fc38645f21c450d0479a
           persist-credentials: false
       - name: Build the exact x64 native preview
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse 'HEAD^{tree}').Trim() -ne 'af09d499a79d129fc10e5d3d1e79dd30a36160cc') { throw 'Unexpected native UI source' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '70856375885b8a184fe5532ba34ba12475ca67b3') { throw 'Unexpected native UI source' }
           cargo build --locked
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
       - name: Click titlebar controls and inspect real Win32 window state
@@ -89,38 +89,43 @@ jobs:
             $screenHeight = [NativeUI]::GetSystemMetrics(1)
             $testWidth = [Math]::Min(1180, $screenWidth - 48)
             $testHeight = [Math]::Min(790, $screenHeight - 56)
-            if (-not [NativeUI]::MoveWindow($h, 16, 22, $testWidth, $testHeight, $true)) { throw 'Cannot fit native test window on this desktop' }
-            Record "Desktop $screenWidth x $screenHeight. Requested test window $testWidth x $testHeight."
-            [NativeUI]::SetForegroundWindow($h) | Out-Null
-            Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not provide an interactive foreground window'
-            $old = Bounds
-            $x = $old.Left + [int][Math]::Round(280 * $scale)
-            $y = $old.Top + [int][Math]::Round(20 * $scale)
-            [NativeUI]::Move($x, $y)
-            [NativeUI]::Down()
-            try {
-              Start-Sleep -Milliseconds 350
-              [NativeUI]::Move(($x-13),($y+25))
-              Start-Sleep -Milliseconds 100
-              [NativeUI]::Move(($x-25),($y+45))
-              Start-Sleep -Milliseconds 200
-            } finally { [NativeUI]::Up() }
-            Wait-True { $new = Bounds; [Math]::Abs($new.Left - $old.Left) + [Math]::Abs($new.Top - $old.Top) -ge 25 } 'Titlebar drag did not move the native window'
-            Record 'PASS Windows titlebar drag moved the native rectangle'
+            $initial = Bounds
+            if ($initial.Left -lt -10 -or $initial.Top -lt -10 -or $initial.Right -gt $screenWidth+10 -or $initial.Bottom -gt $screenHeight+10) { throw 'The default startup window is clipped by monitor edges' }
+            Record "PASS startup fits $screenWidth x $screenHeight; frame $($initial.Left),$($initial.Top),$($initial.Right),$($initial.Bottom)."
+            function Fit {
+              if (-not [NativeUI]::MoveWindow($h, 16, 22, $testWidth, $testHeight, $true)) { throw 'Cannot position the test window' }
+              [NativeUI]::SetForegroundWindow($h) | Out-Null
+              Wait-True { [NativeUI]::GetForegroundWindow() -eq $h } 'Runner did not activate the native window'
+              Start-Sleep -Milliseconds 450
+            }
+            Fit
             Click-Right 66
             Wait-True { [NativeUI]::IsZoomed($h) } 'Maximize button did not maximize the window'
             Record 'PASS Windows maximize button'
             Click-Right 66
             Wait-True { -not [NativeUI]::IsZoomed($h) } 'Restore button did not restore the window'
             Record 'PASS Windows restore button'
+            Fit
             Click-Right 110
             Wait-True { [NativeUI]::IsIconic($h) } 'Minimize button did not minimize the window'
             Record 'PASS Windows minimize button'
             [NativeUI]::ShowWindow($h, 9) | Out-Null
-            [NativeUI]::SetForegroundWindow($h) | Out-Null
-            Wait-True { -not [NativeUI]::IsIconic($h) -and [NativeUI]::GetForegroundWindow() -eq $h } 'Window did not restore to foreground'
-            Start-Sleep -Milliseconds 450
-          Click-Right 22
+            Fit
+            Wait-True { -not [NativeUI]::IsIconic($h) } 'Window was not restored'
+            $old=Bounds
+            $x=$old.Left+[int][Math]::Round(280*$scale)
+            $y=$old.Top+[int][Math]::Round(20*$scale)
+            [NativeUI]::Move($x,$y)
+            [NativeUI]::Down()
+            try {
+              Start-Sleep -Milliseconds 300
+              [NativeUI]::Move(($x+18),($y+37))
+              Start-Sleep -Milliseconds 250
+            } finally { [NativeUI]::Up() }
+            Wait-True { $new=Bounds; [Math]::Abs($new.Left-$old.Left)+[Math]::Abs($new.Top-$old.Top) -ge 25 } 'The drag did not move the actual Windows window'
+            Record 'PASS Windows titlebar drag moved the native rectangle'
+            Fit
+            Click-Right 22
             Wait-True { -not [NativeUI]::IsWindow($h) } 'Close button did not destroy its native window'
             Record 'PASS Windows close button'
           } finally {
