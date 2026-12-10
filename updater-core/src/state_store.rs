@@ -584,8 +584,12 @@ mod tests {
                 unsafe { File::from_raw_handle(handle) }
             };
             let proof = encode_response(&nonce);
-            pipe.write_all(&proof[..7]).unwrap();
-            pipe.write_all(&proof[7..]).unwrap();
+            if mode != "empty" {
+                pipe.write_all(&proof[..7]).unwrap();
+            }
+            if !matches!(mode.as_str(), "empty" | "truncated") {
+                pipe.write_all(&proof[7..]).unwrap();
+            }
             if mode == "suffix" { pipe.write_all(&[0]).unwrap(); }
             pipe.flush().unwrap();
         } // EOF on the real response pipe, not an artificial parent event.
@@ -610,7 +614,7 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"));
         for mode in modes {
             let fixture = Fixture::new();
@@ -663,16 +667,27 @@ mod tests {
                 OpenOptions::new().read(true).share_mode(0x1).open(&journal).unwrap()
             });
             let mut bound = trial.bind(&mut child.0);
-            let result = bound.push(Instant::now(), &bytes);
-            if matches!(child_mode, "wrong" | "suffix") {
-                assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response))));
+            if mode == "empty" {
+                assert!(bytes.is_empty());
             } else {
-                result.unwrap();
+                if mode == "truncated" {
+                    assert_eq!(bytes.len(), 7);
+                }
+                let result = bound.push(Instant::now(), &bytes);
+                if matches!(child_mode, "wrong" | "suffix") {
+                    assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response))));
+                } else {
+                    result.unwrap();
+                }
             }
             let outcome = bound.finish_at_eof(Instant::now());
             match mode {
                 "good" => outcome.unwrap(),
                 "exited" => assert!(matches!(outcome, Err(TrialError::Exited))),
+                "empty" | "truncated" => {
+                    assert!(matches!(outcome, Err(TrialError::Readiness(ReadinessError::Eof))));
+                    assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
+                }
                 "blocked-rollback" => {
                     assert!(matches!(outcome, Err(TrialError::Journal(Error::Io(_)))));
                     assert_eq!(fs::read(&journal).unwrap(), started_bytes);
