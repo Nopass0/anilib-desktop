@@ -592,9 +592,9 @@ mod tests {
             }
             if mode == "suffix" { pipe.write_all(&[0]).unwrap(); }
             pipe.flush().unwrap();
-            if mode == "held-pipe" {
-                // The parent can read a prefix, but this child never sends
-                // EOF while alive. It must not be able to pin the journal.
+            if matches!(mode.as_str(), "held-pipe" | "held-full-pipe") {
+                // The parent can read a prefix or the full proof, but this
+                // child never sends EOF while alive.
                 let _ = input.read_exact(&mut [0u8; 1]);
                 return;
             }
@@ -620,7 +620,7 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "reader-disconnect"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"));
         for mode in modes {
             let fixture = Fixture::new();
@@ -654,25 +654,28 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let (prefix_tx, prefix_rx) = mpsc::channel();
             let reader = thread::spawn(move || {
-                if mode == "held-pipe" {
-                    let mut prefix = [0u8; 7];
-                    private_response.read_exact(&mut prefix).unwrap();
-                    prefix_tx.send(prefix).unwrap();
+                if matches!(mode, "held-pipe" | "held-full-pipe") {
+                    let len = if mode == "held-full-pipe" { RESPONSE_BYTES } else { 7 };
+                    let mut initial = vec![0; len];
+                    private_response.read_exact(&mut initial).unwrap();
+                    prefix_tx.send(initial).unwrap();
                 }
                 let mut bytes = Vec::with_capacity(RESPONSE_BYTES + 1);
                 let result = private_response.take((RESPONSE_BYTES + 1) as u64).read_to_end(&mut bytes);
                 let _ = tx.send(result.map(|_| bytes));
             });
-            if mode == "held-pipe" {
-                let prefix = prefix_rx.recv_timeout(Duration::from_secs(8)).expect("private pipe prefix");
-                assert_eq!(prefix.as_slice(), &crate::readiness::encode_response(trial.challenge())[..7]);
+            if matches!(mode, "held-pipe" | "held-full-pipe") {
+                let bytes = prefix_rx.recv_timeout(Duration::from_secs(8)).expect("initial private pipe bytes");
+                let expected = crate::readiness::encode_response(trial.challenge());
+                let len = if mode == "held-full-pipe" { RESPONSE_BYTES } else { 7 };
+                assert_eq!(bytes, expected[..len]);
                 assert!(matches!(
                     rx.recv_timeout(Duration::from_millis(150)), Err(mpsc::RecvTimeoutError::Timeout)
                 ), "the child's private endpoint must still be open");
                 assert!(child.0.try_wait().unwrap().is_none());
                 let bound = trial.bind(&mut child.0);
                 let (events_tx, events_rx) = mpsc::sync_channel(1);
-                events_tx.send(Ok(Some(prefix.to_vec()))).unwrap();
+                events_tx.send(Ok(Some(bytes))).unwrap();
                 assert!(matches!(bound.wait_for_response(&events_rx, Duration::from_millis(150)),
                     Err(TrialError::Readiness(ReadinessError::Clock))));
                 drop(events_tx);
