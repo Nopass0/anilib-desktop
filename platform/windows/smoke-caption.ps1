@@ -128,6 +128,23 @@ function Move-ToTarget($Point, [string]$Label, [int]$ExpectedHit = 1) {
     if ($hit -ne $ExpectedHit) { throw "$Label returns Win32 hit zone $hit, expected $ExpectedHit; $(Get-PointerDiagnostics $Point)" }
 }
 
+# SetForegroundWindow may be refused when a different process owns foreground.
+# Use a real click on a known client control to acquire focus, as a user would.
+function Activate-FromSearch($Point) {
+    Move-ToTarget $Point 'Search field before activation'
+    [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    try {
+        Start-Sleep -Milliseconds 90
+    } finally {
+        [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    Wait-Until {
+        [AniLibCaptionSmoke]::GetForegroundWindow() -eq $hwnd
+    } "A real click in search did not activate AniLib; $(Get-PointerDiagnostics $Point)"
+    Move-ToTarget $Point 'Search field after activation'
+    Write-Output 'Confirmed foreground AniLib and client-side search'
+}
+
 function Click-TitleButton([int]$Inset, [string]$Label) {
     Move-ToTarget (Get-TitlePoint $Inset -FromRight) $Label
     [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -160,7 +177,7 @@ try {
         throw 'Could not verify the client width for the search hit-test'
     }
     $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
-    Move-ToTarget (Get-TitlePoint ([int]($client.Right / $scale / 2))) 'Search field'
+    Activate-FromSearch (Get-TitlePoint ([int]($client.Right / $scale / 2)))
     Move-ToTarget $brand 'Drag area over the AniLib brand' 2 # HTCAPTION
     Write-Output 'Verified native caption and client search hit zones'
     $horizontal = if ($before.Left -gt 100) { -64 } else { 64 }
