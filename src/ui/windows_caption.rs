@@ -66,7 +66,9 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{HTCAPTION, HTCLIENT, WM_NCDESTROY, WM_NCHITTEST},
+        WindowsAndMessaging::{
+            DefWindowProcW, HTCAPTION, HTCLIENT, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        },
     },
 };
 
@@ -162,18 +164,33 @@ unsafe extern "system" fn hit_test(
         // SAFETY: remove the exact pair inserted on this HWND.
         unsafe { RemoveWindowSubclass(hwnd, Some(hit_test), id) };
     }
+    if message == WM_NCLBUTTONDOWN && wparam == HTCAPTION as WPARAM
+        && caption_point(hwnd, lparam)
+    {
+        // This point is within one of the app's painted, non-interactive drag
+        // areas. Let Windows own the actual move gesture; GPUI client pointer
+        // dispatch must not consume the non-client press for this area.
+        // SAFETY: this is our HWND and the original Win32 message. No Rust
+        // borrow is held while the normal system move loop can re-enter us.
+        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    }
     // SAFETY: pass the original message and arguments down the Win32 chain
     // without holding Rust state. Preserve resize and other non-client zones.
     let native = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     if message != WM_NCHITTEST || native != HTCLIENT as LRESULT {
         return native;
     }
+    if caption_point(hwnd, lparam) { HTCAPTION as LRESULT } else { native }
+}
+
+/// Test the signed screen coordinates against the three known painted bands.
+fn caption_point(hwnd: HWND, lparam: LPARAM) -> bool {
     let (x, y) = screen_point(lparam);
     let mut point = POINT { x, y };
     // SAFETY: the point is writable for the duration of this call and HWND
     // belongs to the window currently delivering the message.
     if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
-        return native;
+        return false;
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let (enabled, areas) = FRAMES.with(|frames| {
@@ -185,5 +202,5 @@ unsafe extern "system" fn hit_test(
         "hit hwnd={hwnd:p} client=({}, {}) dpi={dpi} enabled={enabled} areas={areas:?} drag={drag}",
         point.x, point.y,
     ));
-    if drag { HTCAPTION as LRESULT } else { native }
+    drag
 }
