@@ -610,7 +610,9 @@ mod tests {
             }
         }
 
-        for mode in ["good", "wrong", "suffix", "exited"] {
+        let modes = ["good", "wrong", "suffix", "exited"].into_iter()
+            .chain(cfg!(windows).then_some("blocked-rollback"));
+        for mode in modes {
             let fixture = Fixture::new();
             let mut store = fixture.initialize();
             let active = store.slot_path(Slot::A).unwrap();
@@ -626,9 +628,10 @@ mod tests {
             store.stage(payload("1.1.0", 5), 15).unwrap();
             let trial = PreparedTrial::begin(&mut store, Instant::now(), Duration::from_secs(15)).unwrap();
             assert_eq!(trial.plan().slot, Slot::B);
+            let child_mode = if mode == "blocked-rollback" { "wrong" } else { mode };
             let mut child = Reap(
                 Command::new(inactive.join(name)).args(["--exact", "state_store::tests::readiness_pipe_child"])
-                    .env("ANILIB_TEST_PRIVATE_PIPE_MODE", mode)
+                    .env("ANILIB_TEST_PRIVATE_PIPE_MODE", child_mode)
                     .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
                     .spawn().unwrap()
             );
@@ -650,9 +653,18 @@ mod tests {
                     thread::sleep(Duration::from_millis(10));
                 }
             }
+            let journal = fixture.0.join(STATE);
+            let started_bytes = fs::read(&journal).unwrap();
+            #[cfg(windows)]
+            let sharing_guard = (mode == "blocked-rollback").then(|| {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                // Permit reads for the compare-before-publish check, but
+                // deny deletion/replacement until the scan handle closes.
+                OpenOptions::new().read(true).share_mode(0x1).open(&journal).unwrap()
+            });
             let mut bound = trial.bind(&mut child.0);
             let result = bound.push(Instant::now(), &bytes);
-            if matches!(mode, "wrong" | "suffix") {
+            if matches!(child_mode, "wrong" | "suffix") {
                 assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response))));
             } else {
                 result.unwrap();
@@ -661,11 +673,23 @@ mod tests {
             match mode {
                 "good" => outcome.unwrap(),
                 "exited" => assert!(matches!(outcome, Err(TrialError::Exited))),
+                "blocked-rollback" => {
+                    assert!(matches!(outcome, Err(TrialError::Journal(Error::Io(_)))));
+                    assert_eq!(fs::read(&journal).unwrap(), started_bytes);
+                    assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
+                }
                 _ => assert!(matches!(outcome, Err(TrialError::Readiness(ReadinessError::Response)))),
             }
             drop(child);
             drop(store);
             let mut reopened = fixture.open();
+            #[cfg(windows)]
+            if mode == "blocked-rollback" {
+                assert!(matches!(reopened.recover_interrupted(), Err(Error::Io(_))));
+                assert_eq!(fs::read(&journal).unwrap(), started_bytes);
+                drop(sharing_guard);
+                assert!(reopened.recover_interrupted().unwrap());
+            }
             assert!(!reopened.recover_interrupted().unwrap());
             let version = version(if mode == "good" { "1.1.0" } else { "1.0.0" });
             let active_slot = if mode == "good" { Slot::B } else { Slot::A };

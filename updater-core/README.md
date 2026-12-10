@@ -122,3 +122,11 @@ that has already exited leave the old slot selected. Both slot markers remain
 intact and the previous executable is launched again after each test. This
 is isolated test code only: it neither installs software nor activates the
 updater in the Tauri application.
+
+The native Windows fixture also keeps the started journal open with read-only
+sharing after a bad response from a copied trial executable. Both the
+supervised rollback and a retry after reopening must report the sharing
+failure without changing the committed bytes or the active slot. After
+releasing the handle, restart recovery must succeed exactly once, and the
+original executable must still start. This is a temporary test layout, not an
+installed AniLib update or an installer guarantee.
