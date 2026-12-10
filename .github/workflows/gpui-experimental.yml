@@ -1,7 +1,7 @@
 name: AniLib GPUI experiment
 on:
   push:
-    branches: [experimental]
+    branches: [experimental, capture/profile-avatar]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - name: Install X11 and font libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth imagemagick
       - run: rustc -Vv
       - run: cargo test --locked --no-default-features --lib
       - run: cargo build --locked
@@ -103,6 +103,19 @@ jobs:
           New-Item -ItemType Directory -Force $prefs | Out-Null
           '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
           ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+      - name: Open a native account window and verify avatar pixels
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1440x960x24 -nolisten tcp' bash tools/capture-avatar-smoke.sh target/avatar-smoke
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        with:
+          name: anilib-gpui-avatar-fixture
+          path: |
+            target/avatar-smoke/A.png
+            target/avatar-smoke/B.png
+            target/avatar-smoke/GUEST.png
+            target/avatar-smoke/fixture.log
+          if-no-files-found: ignore
       - name: Check built-in translation service
         if: runner.os == 'Linux'
         run: cargo check --locked --no-default-features --features offline-ai

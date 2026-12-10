@@ -9,10 +9,11 @@ use anilib_native::{
     api::{AnimeApi, models::User},
     auth::{OAUTH_CLIENT_ID, Pkce, REDIRECT_URI, Token, TokenStore, authorize_url, parse_token},
     error::{AppError, AppResult},
+    media::avatar,
     net::{ApiClient, ApiConfig},
 };
 use gpui::{
-    Context, Div, Render, Stateful, Window, div, prelude::*, px, rgb,
+    Context, Div, Image, ImageFormat, Render, Stateful, Window, div, img, prelude::*, px, rgb,
 };
 use url::Url;
 
@@ -40,6 +41,8 @@ pub(crate) struct SignIn {
     phase: Phase,
     generation: u64,
     notice: Option<&'static str>,
+    avatar: Option<Arc<Image>>,
+    avatar_work: Option<tokio::task::AbortHandle>,
 }
 
 impl SignIn {
@@ -48,7 +51,10 @@ impl SignIn {
     /// `guest` supplies the official token exchange transport; `runtime` runs network
     /// requests off the GPUI thread.
     pub(crate) fn new(guest: AnimeApi, runtime: Arc<tokio::runtime::Runtime>) -> Self {
-        Self { guest, runtime, phase: Phase::SignedOut, generation: 0, notice: None }
+        Self {
+            guest, runtime, phase: Phase::SignedOut, generation: 0, notice: None,
+            avatar: None, avatar_work: None,
+        }
     }
 
     /// Start a fresh PKCE transaction and hand the official consent page to the default browser.
@@ -67,6 +73,10 @@ impl SignIn {
     /// Pending completion handlers cannot restore a canceled session. This does not log the
     /// user out of the external browser.
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(work) = self.avatar_work.take() {
+            work.abort();
+        }
+        self.avatar = None;
         self.generation = self.generation.wrapping_add(1);
         self.phase = Phase::SignedOut;
         self.notice = None;
@@ -142,7 +152,10 @@ impl SignIn {
                     return;
                 }
                 match result {
-                    Ok(Ok((user, api))) => view.phase = Phase::SignedIn { user, _api: api },
+                    Ok(Ok((user, api))) => {
+                        view.load_avatar(&user, cx);
+                        view.phase = Phase::SignedIn { user, _api: api };
+                    }
                     Ok(Err(err)) => {
                         view.phase = Phase::SignedOut;
                         view.notice = Some(match err.kind() {
@@ -159,6 +172,49 @@ impl SignIn {
             });
         }).detach();
         cx.notify();
+    }
+    /// Load profile artwork without sharing the account client or the poster cache.
+    /// The session generation and server-issued ID must still match at completion.
+    fn load_avatar(&mut self, user: &User, cx: &mut Context<Self>) {
+        let user = user.clone();
+        let generation = self.generation;
+        let id = user.id;
+        let task = self.runtime.spawn(async move {
+            let raster = avatar::fetch(&user).await?;
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(raster).write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+            Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_inner())))
+        });
+        self.avatar_work = Some(task.abort_handle());
+        cx.spawn(async move |weak, cx| {
+            let image = task.await.ok().flatten();
+            let _ = weak.update(cx, |view, cx| {
+                view.finish_avatar(generation, id, image, cx);
+            });
+        }).detach();
+    }
+
+    /// Apply the artwork only while the exact requesting session still owns the view.
+    fn finish_avatar(&mut self, generation: u64, id: i64, image: Option<Arc<Image>>, cx: &mut Context<Self>) {
+        if accepts_avatar(self.generation, &self.phase, generation, id) {
+            self.avatar_work = None;
+            self.avatar = image;
+            cx.notify();
+        }
+    }
+}
+
+/// Accept completion only for the signed-in account and the original login generation.
+fn accepts_avatar(current_generation: u64, phase: &Phase, generation: u64, id: i64) -> bool {
+    current_generation == generation
+        && matches!(phase, Phase::SignedIn { user, .. } if user.id == id)
+}
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        if let Some(work) = self.avatar_work.take() {
+            work.abort();
+        }
     }
 }
 
@@ -340,7 +396,17 @@ impl Render for SignIn {
                 actions = actions.child(button("signin-cancel", "Отмена", false, Self::cancel, cx));
             }
             Phase::SignedIn { user, .. } => {
-                panel = panel.child(div().text_lg().child(user.username.clone()))
+                let avatar = div().size(px(52.0)).rounded_full().overflow_hidden()
+                    .flex_none().flex().items_center().justify_center().bg(rgb(0x414147))
+                    .child(match &self.avatar {
+                        Some(art) => img(art.clone()).size_full().rounded_full().into_any_element(),
+                        None => div().text_lg().child(
+                            user.username.trim().chars().next().map(|c| c.to_uppercase().to_string())
+                                .unwrap_or_else(|| "А".into())
+                        ).into_any_element(),
+                    });
+                panel = panel.child(div().flex().items_center().gap_3().child(avatar)
+                        .child(div().text_lg().child(user.username.clone())))
                     .child(div().text_sm().text_color(rgb(0xa9a9ae)).child("Выход здесь не завершает сессию в браузере."));
                 actions = actions.child(button("signin-logout", "Выйти из приложения", false, Self::cancel, cx));
             }
@@ -355,6 +421,92 @@ impl Render for SignIn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_avatar_cannot_cross_accounts_or_login_generations() {
+        let account = |id| Phase::SignedIn {
+            user: User { id, username: format!("Fixture {id}"), avatar: None },
+            _api: anilib_native::catalog::anonymous(ApiConfig::default()).unwrap(),
+        };
+        let first = account(7);
+        let second = account(9);
+        assert!(accepts_avatar(1, &first, 1, 7));
+        assert!(!accepts_avatar(1, &second, 1, 7));
+        assert!(!accepts_avatar(2, &Phase::SignedOut, 1, 7));
+        assert!(!accepts_avatar(2, &Phase::Checking, 2, 7));
+        assert!(!accepts_avatar(3, &first, 1, 7));
+        assert!(!accepts_avatar(3, &second, 1, 7));
+        assert!(accepts_avatar(3, &second, 3, 9));
+    }
+
+    /// Opens the production account view in an isolated desktop and drives its real
+    /// completion handler. Requires a native display; uses no credentials or API.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an isolated X11 display"]
+    fn native_account_avatar_smoke() {
+        use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, size};
+
+        fn picture(color: [u8; 4]) -> Arc<Image> {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            let bitmap = image::RgbaImage::from_pixel(128, 128, image::Rgba(color));
+            image::DynamicImage::ImageRgba8(bitmap)
+                .write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_inner()))
+        }
+
+        let complete = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let completed = complete.clone();
+        Application::new().run(move |cx: &mut App| {
+            crate::native_fonts::register(cx);
+            let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+            let api = anilib_native::catalog::anonymous(ApiConfig::default()).unwrap();
+            let view = cx.new(|_| SignIn::new(api.clone(), runtime));
+            let shown = view.clone();
+            let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+            cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default() }, move |_, _| shown).unwrap();
+            let executor = cx.background_executor().clone();
+            let phase = move |id| Phase::SignedIn {
+                user: User { id, username: format!("Тестовый профиль {id}"), avatar: None },
+                _api: api.clone(),
+            };
+            let delay = Duration::from_secs(3);
+            cx.spawn(async move |cx| {
+                let first = picture([225, 29, 72, 255]);
+                let second = picture([14, 165, 233, 255]);
+                view.update(cx, |state, cx| {
+                    state.phase = phase(7);
+                    state.generation = 1;
+                    state.finish_avatar(1, 7, Some(first.clone()), cx);
+                    assert!(state.avatar.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &first)));
+                }).unwrap();
+                println!("PROFILE_FIXTURE_A");
+                executor.timer(delay).await;
+                view.update(cx, |state, cx| {
+                    state.cancel(cx);
+                    state.generation = 3;
+                    state.phase = phase(9);
+                    state.finish_avatar(1, 7, Some(first.clone()), cx);
+                    assert!(state.avatar.is_none());
+                    state.finish_avatar(3, 9, Some(second.clone()), cx);
+                    assert!(state.avatar.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &second)));
+                }).unwrap();
+                println!("PROFILE_FIXTURE_B");
+                executor.timer(delay).await;
+                view.update(cx, |state, cx| {
+                    state.cancel(cx);
+                    state.finish_avatar(3, 9, Some(second), cx);
+                    assert!(state.avatar.is_none());
+                }).unwrap();
+                println!("PROFILE_FIXTURE_GUEST");
+                executor.timer(delay).await;
+                completed.store(true, std::sync::atomic::Ordering::SeqCst);
+                cx.update(|app| app.quit()).unwrap();
+            }).detach();
+        });
+        assert!(complete.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn accepts_only_matching_exact_https_callback() {
