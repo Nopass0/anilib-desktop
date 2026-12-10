@@ -620,7 +620,7 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect", "exited-open-queue"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"));
         for mode in modes {
             let fixture = Fixture::new();
@@ -641,6 +641,7 @@ mod tests {
             let child_mode = match mode {
                 "blocked-rollback" => "wrong",
                 "reader-disconnect" => "good",
+                "exited-open-queue" => "exited",
                 other => other,
             };
             let mut child = Reap(
@@ -701,7 +702,7 @@ mod tests {
             }
             let bytes = rx.recv_timeout(Duration::from_secs(8)).expect("readiness pipe deadline").unwrap();
             reader.join().unwrap();
-            if mode == "exited" {
+            if matches!(mode, "exited" | "exited-open-queue") {
                 let until = Instant::now() + Duration::from_secs(3);
                 loop {
                     if child.0.try_wait().unwrap().is_some() { break; }
@@ -718,7 +719,16 @@ mod tests {
                 // deny deletion/replacement until the scan handle closes.
                 OpenOptions::new().read(true).share_mode(0x1).open(&journal).unwrap()
             });
-            let outcome = if matches!(mode, "good" | "reader-disconnect") {
+            let outcome = if mode == "exited-open-queue" {
+                // Even with a full valid frame waiting, this intentionally
+                // open reader queue provides neither an EOF nor a disconnect.
+                let (events_tx, events_rx) = mpsc::sync_channel(2);
+                events_tx.send(Ok(Some(bytes))).unwrap();
+                let outcome = trial.bind(&mut child.0)
+                    .wait_for_response(&events_rx, Duration::from_secs(2));
+                drop(events_tx);
+                outcome
+            } else if matches!(mode, "good" | "reader-disconnect") {
                 let (events_tx, events_rx) = mpsc::sync_channel(2);
                 events_tx.send(Ok(Some(bytes))).unwrap();
                 if mode == "good" {
@@ -745,7 +755,7 @@ mod tests {
             };
             match mode {
                 "good" => outcome.unwrap(),
-                "exited" => assert!(matches!(outcome, Err(TrialError::Exited))),
+                "exited" | "exited-open-queue" => assert!(matches!(outcome, Err(TrialError::Exited))),
                 "reader-disconnect" => {
                     assert!(matches!(outcome, Err(TrialError::Transport(ref error))
                         if error.kind() == io::ErrorKind::UnexpectedEof));

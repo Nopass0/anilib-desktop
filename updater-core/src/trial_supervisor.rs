@@ -13,6 +13,10 @@ use crate::{
     state_store::{self, LaunchPlan, StateStore},
 };
 
+// Poll the original handle even if an endpoint reader remains connected
+// without sending bytes, EOF or an error.
+const CHILD_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Why a supervised attempt failed. Journal errors take precedence: the
 /// caller must stop rather than infer that either slot was activated.
 #[derive(Debug)]
@@ -166,7 +170,8 @@ impl BoundTrial<'_, '_> {
     /// EOF (`None`). Use a bounded queue and forward only bytes from the
     /// inherited endpoint. Disconnect without a preceding EOF is an error,
     /// never readiness. `max_block` can tighten but cannot extend the trial
-    /// deadline. The method uses monotonic time on both sides of every receive.
+    /// deadline. The method uses monotonic time on both sides of every receive
+    /// and periodically checks the original child handle while the pipe is idle.
     ///
     /// On timeout, reader failure, invalid proof or early process exit, the
     /// known-good slot remains active unless the journal reports uncertainty.
@@ -185,7 +190,13 @@ impl BoundTrial<'_, '_> {
             if now >= deadline {
                 break Error::Readiness(readiness::Error::Clock);
             }
-            let event = endpoint.recv_timeout(deadline.duration_since(now));
+            match self.child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(_)) => break Error::Exited,
+                Err(error) => break Error::Process(error),
+            }
+            let wait = deadline.duration_since(now).min(CHILD_CHECK_INTERVAL);
+            let event = endpoint.recv_timeout(wait);
             let now = Instant::now();
             if now >= deadline {
                 break Error::Readiness(readiness::Error::Clock);
@@ -198,7 +209,9 @@ impl BoundTrial<'_, '_> {
                 }
                 Ok(Ok(None)) => return self.finish_at_eof(now),
                 Ok(Err(error)) => break Error::Transport(error),
-                Err(RecvTimeoutError::Timeout) => break Error::Readiness(readiness::Error::Clock),
+                // A polling slice ended, not necessarily the real deadline.
+                // Recheck the original child before the next receive.
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break Error::Transport(io::Error::new(
                     io::ErrorKind::UnexpectedEof, "readiness reader disconnected without EOF",
                 )),

@@ -141,5 +141,8 @@ The trial supervisor can wait on a bounded queue driven by the inherited
 readiness pipe. The caller can shorten (but never extend) the original
 monotonic deadline. An exact response without an explicit EOF, a
 disconnected reader, or a held-open pipe never activates the trial slot.
+A nonblocking check of the original process handle between short idle
+waits allows rollback once the trial exits, even when the reader is
+still connected and an otherwise valid response is already queued.
 The launcher must still own process/pipe cleanup; this prototype does not
 install or launch the actual desktop app.
