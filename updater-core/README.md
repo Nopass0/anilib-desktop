@@ -86,3 +86,14 @@ Fixtures verify stable/experimental isolation, pagination and body limits, exact
 Build with `--features discovery-http` and call `discovery_http::check_for_update(trust, installed)` on a dedicated background thread (not Tokio or UI thread). It uses exact reqwest 0.12.28 with Rustls/WebPKI, without proxies, cookies, authorization, request retries, HTTP decompression or automatic redirects. The release list uses only the canonical original GitHub repository, anonymous GET, explicit identity encoding and GitHub REST version 2022-11-28; pagination links are checked, never traversed. The allowlist has just one asset delivery host, `release-assets.githubusercontent.com`. Only a 302/307 from a canonical metadata asset may use that host, with one absolute HTTPS hop and strict authority, no custom ports or credentials, no fragment, and a signed query that is not logged or forwarded beyond the pinned CDN request. CDN or API policy changes cause no offer rather than a more permissive fallback. A network response cannot introduce any installer fetch.
 
 Budget the call as at most a 25-second check, with up to 8 seconds per request and a 3-second connect timeout; no immediate retries. A recognized 403/429 rate limit returns an optional bounded Retry-After hint. The app should throttle automatic checks and keep any verify errors out of actionable UI. The transport does not operate if no trusted public key is configured, if the installation channel is foreign, or if it is already in an update trial. Tests exercise URL/redirect policy, pagination parsing, response headers/rate handling and no-key disabling offline. Live redirect/certificate behavior and Windows network integration still need validation before enabling this in release clients.
+
+### Startup readiness before A/B promotion
+
+The standalone core can validate one versioned, fixed-length response carrying
+a fresh OS-random challenge. It consumes bounded byte chunks within a monotonic
+deadline; truncation/EOF, stale attempts and malformed responses fail closed.
+This is not an app health check or an installer. A future supervisor must launch
+the exact candidate, retain its original OS handle, give its child a dedicated
+inherited channel, check the child remains healthy, and only then confirm its
+journal. Never pass the challenge in arguments, environment, logs or shared
+files. A response alone does not authorize changing the active slot.

@@ -22,6 +22,8 @@ pub mod discovery_http;
 
 #[cfg(any(unix, windows))]
 pub mod state_store;
+/// Bounded, in-memory response format for a future private trial channel.
+pub mod readiness;
 
 const MAX_MANIFEST: usize = 16 * 1024;
 const MAX_ASSET: u64 = 512 * 1024 * 1024;
