@@ -164,19 +164,36 @@ try {
         Remove-Item -LiteralPath $captionTrace -Force
     }
 }
+function Get-CaptionWindow {
+    # A process can own more than one top-level HWND. Use the exact window
+    # where GPUI successfully installed its caption bridge, not the OS's
+    # heuristic MainWindowHandle. Ownership, visibility and real pointer
+    # hits are still checked independently before exercising any controls.
+    if (Test-Path -LiteralPath $captionTrace) {
+        foreach ($line in Get-Content -LiteralPath $captionTrace -TotalCount 64 -ErrorAction SilentlyContinue) {
+            if ($line -match '^AniLib caption trace: attach hwnd=0x([0-9a-f]+) enabled=true success=true$') {
+                return [IntPtr]::new([Convert]::ToInt64($Matches[1], 16))
+            }
+        }
+    }
+    return [IntPtr]::Zero
+}
+
 $priorDpi = [AniLibCaptionSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
     Wait-Until {
         $process.Refresh()
         if ($process.HasExited) { throw "AniLib exited before opening its window ($($process.ExitCode))" }
-        $process.MainWindowHandle -ne [IntPtr]::Zero
-    } 'AniLib did not open a window'
-    $hwnd = $process.MainWindowHandle
+        (Get-CaptionWindow) -ne [IntPtr]::Zero
+    } 'AniLib did not report the real GPUI caption window'
+    $hwnd = Get-CaptionWindow
     [uint32]$windowProcess = 0
     [void][AniLibCaptionSmoke]::GetWindowThreadProcessId($hwnd, [ref]$windowProcess)
-    if ($windowProcess -ne $process.Id -or -not [AniLibCaptionSmoke]::IsWindowVisible($hwnd)) {
-        throw 'Selected HWND is not the visible window of the launched AniLib process'
+    if ($windowProcess -ne $process.Id -or -not [AniLibCaptionSmoke]::IsWindowVisible($hwnd) -or
+        [AniLibCaptionSmoke]::GetAncestor($hwnd, 2) -ne $hwnd) {
+        throw 'Selected HWND is not a visible top-level window of the launched AniLib process'
     }
+    Write-Output ("Confirmed GPUI HWND=0x{0:x} (MainWindowHandle=0x{1:x})" -f $hwnd.ToInt64(), $process.MainWindowHandle.ToInt64())
     Raise-SmokeWindow
     Start-Sleep -Milliseconds 800
 
