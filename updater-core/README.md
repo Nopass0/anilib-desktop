@@ -113,3 +113,12 @@ challenge privately, enforce the transport deadline, stop faulty children
 and their descendants, and recover interrupted trials on restart. A state
 transition is not a guarantee of continued health after commit. User-facing
 updates remain disabled.
+
+The process fixture also copies the test executable into both temporary slots,
+launches the intended inactive copy, and exchanges a challenge over private
+inherited stdin and stderr pipes. It accepts a live child only with a complete
+response and closed response pipe. Wrong proofs, trailing bytes and a child
+that has already exited leave the old slot selected. Both slot markers remain
+intact and the previous executable is launched again after each test. This
+is isolated test code only: it neither installs software nor activates the
+updater in the Tauri application.

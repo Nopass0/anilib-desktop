@@ -552,6 +552,136 @@ mod tests {
         }
     }
 
+    // Binary stderr is reserved for the private inherited response in this
+    // fixture only; the normal test harness prints progress to stdout.
+    #[test]
+    fn readiness_pipe_child() {
+        use crate::readiness::encode_response;
+        let Ok(mode) = std::env::var("ANILIB_TEST_PRIVATE_PIPE_MODE") else { return };
+        let mut nonce = [0u8; 16];
+        let mut input = io::stdin().lock();
+        input.read_exact(&mut nonce).unwrap();
+        if mode == "wrong" { nonce[0] ^= 1; }
+        {
+            #[cfg(unix)]
+            let mut pipe = {
+                use std::os::fd::FromRawFd;
+                // SAFETY: this test child is spawned with a dedicated stderr
+                // pipe; no code accesses stderr after transferring ownership.
+                unsafe { File::from_raw_fd(2) }
+            };
+            #[cfg(windows)]
+            let mut pipe = {
+                use std::os::windows::io::{FromRawHandle, RawHandle};
+                #[link(name = "kernel32")]
+                unsafe extern "system" { fn GetStdHandle(which: u32) -> RawHandle; }
+                // SAFETY: no borrowed memory is passed; the child is spawned
+                // with an anonymous stderr pipe owned by this fixture.
+                let handle = unsafe { GetStdHandle(-12i32 as u32) };
+                assert!(!handle.is_null() && handle as usize != usize::MAX);
+                // SAFETY: take ownership of this exact inherited handle only;
+                // nothing else in the test child reuses or closes stderr.
+                unsafe { File::from_raw_handle(handle) }
+            };
+            let proof = encode_response(&nonce);
+            pipe.write_all(&proof[..7]).unwrap();
+            pipe.write_all(&proof[7..]).unwrap();
+            if mode == "suffix" { pipe.write_all(&[0]).unwrap(); }
+            pipe.flush().unwrap();
+        } // EOF on the real response pipe, not an artificial parent event.
+        if mode != "exited" {
+            let _ = input.read_exact(&mut [0u8; 1]);
+        }
+    }
+
+    #[test]
+    fn slot_child_proves_readiness_over_its_real_inherited_pipe() {
+        use crate::{
+            readiness::{Error as ReadinessError, RESPONSE_BYTES},
+            trial_supervisor::{Error as TrialError, PreparedTrial},
+        };
+        use std::{process::{Child, Stdio}, sync::mpsc, thread, time::{Duration, Instant}};
+
+        struct Reap(Child);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        for mode in ["good", "wrong", "suffix", "exited"] {
+            let fixture = Fixture::new();
+            let mut store = fixture.initialize();
+            let active = store.slot_path(Slot::A).unwrap();
+            let inactive = store.slot_path(Slot::B).unwrap();
+            for (path, marker) in [(&active, b"good"), (&inactive, b"next")] {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("marker"), marker).unwrap();
+            }
+            let source = std::env::current_exe().unwrap();
+            let name = source.file_name().unwrap();
+            fs::copy(&source, active.join(name)).unwrap();
+            fs::copy(&source, inactive.join(name)).unwrap();
+            store.stage(payload("1.1.0", 5), 15).unwrap();
+            let trial = PreparedTrial::begin(&mut store, Instant::now(), Duration::from_secs(15)).unwrap();
+            assert_eq!(trial.plan().slot, Slot::B);
+            let mut child = Reap(
+                Command::new(inactive.join(name)).args(["--exact", "state_store::tests::readiness_pipe_child"])
+                    .env("ANILIB_TEST_PRIVATE_PIPE_MODE", mode)
+                    .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
+                    .spawn().unwrap()
+            );
+            child.0.stdin.as_mut().unwrap().write_all(trial.challenge()).unwrap();
+            let private_response = child.0.stderr.take().unwrap();
+            let (tx, rx) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                let mut bytes = Vec::with_capacity(RESPONSE_BYTES + 1);
+                let result = private_response.take((RESPONSE_BYTES + 1) as u64).read_to_end(&mut bytes);
+                let _ = tx.send(result.map(|_| bytes));
+            });
+            let bytes = rx.recv_timeout(Duration::from_secs(8)).expect("readiness pipe deadline").unwrap();
+            reader.join().unwrap();
+            if mode == "exited" {
+                let until = Instant::now() + Duration::from_secs(3);
+                loop {
+                    if child.0.try_wait().unwrap().is_some() { break; }
+                    assert!(Instant::now() < until, "fixture child did not exit");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let mut bound = trial.bind(&mut child.0);
+            let result = bound.push(Instant::now(), &bytes);
+            if matches!(mode, "wrong" | "suffix") {
+                assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response))));
+            } else {
+                result.unwrap();
+            }
+            let outcome = bound.finish_at_eof(Instant::now());
+            match mode {
+                "good" => outcome.unwrap(),
+                "exited" => assert!(matches!(outcome, Err(TrialError::Exited))),
+                _ => assert!(matches!(outcome, Err(TrialError::Readiness(ReadinessError::Response)))),
+            }
+            drop(child);
+            drop(store);
+            let mut reopened = fixture.open();
+            assert!(!reopened.recover_interrupted().unwrap());
+            let version = version(if mode == "good" { "1.1.0" } else { "1.0.0" });
+            let active_slot = if mode == "good" { Slot::B } else { Slot::A };
+            assert_eq!(reopened.active().unwrap(), (active_slot, &version));
+            assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
+            assert_eq!(fs::read(inactive.join("marker")).unwrap(), b"next");
+            // Do not start an installer. Prove the known-good executable is
+            // still startable on this OS following the journal transition.
+            assert!(Command::new(active.join(name))
+                .args(["--exact", "state_store::tests::readiness_pipe_child"])
+                .env_remove("ANILIB_TEST_PRIVATE_PIPE_MODE")
+                .stdout(Stdio::null()).stderr(Stdio::null())
+                .status().unwrap().success());
+        }
+    }
+
     #[test]
     fn confirmation_changes_active_slot_on_disk() {
         let f = Fixture::new();
