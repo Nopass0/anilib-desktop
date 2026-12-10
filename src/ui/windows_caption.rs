@@ -55,7 +55,11 @@ mod geometry;
 
 use geometry::{DragRect, screen_point};
 use gpui::{Bounds, Pixels};
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{OnceLock, atomic::{AtomicUsize, Ordering}},
+};
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, POINT, WPARAM},
     Graphics::Gdi::ScreenToClient,
@@ -67,6 +71,21 @@ use windows_sys::Win32::{
 };
 
 const SUBCLASS: usize = 1;
+
+// The isolated Windows smoke opts into this bounded debug-only geometry log.
+// No input text, account data, tokens or installed settings are recorded.
+fn trace_caption(event: impl FnOnce() -> String) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static REMAINING: AtomicUsize = AtomicUsize::new(64);
+    if !cfg!(debug_assertions)
+        || !*ENABLED.get_or_init(|| std::env::var_os("ANILIB_CAPTION_DIAGNOSTICS").is_some())
+    {
+        return;
+    }
+    if REMAINING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        eprintln!("AniLib caption trace: {}", event());
+    }
+}
 
 type HitAreas = [Option<DragRect>; 3];
 
@@ -88,9 +107,13 @@ pub(super) fn begin_frame(window: &Window, enabled: bool) {
     let installed = FRAMES.with(|frames| frames.borrow().contains_key(&key));
     // SAFETY: GPUI supplied its own live HWND on the UI thread. The callback
     // carries no borrowed pointer, and removes itself at WM_NCDESTROY.
-    if !installed && unsafe { SetWindowSubclass(hwnd, Some(hit_test), SUBCLASS, 0) } == 0 {
-        log::warn!("Could not attach the Windows caption hit-test bridge");
-        return;
+    if !installed {
+        let attached = unsafe { SetWindowSubclass(hwnd, Some(hit_test), SUBCLASS, 0) } != 0;
+        trace_caption(|| format!("attach hwnd=0x{key:x} enabled={enabled} success={attached}"));
+        if !attached {
+            log::warn!("Could not attach the Windows caption hit-test bridge");
+            return;
+        }
     }
     FRAMES.with(|frames| {
         frames.borrow_mut().insert(
@@ -153,15 +176,14 @@ unsafe extern "system" fn hit_test(
         return native;
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let drag = FRAMES.with(|frames| {
-        frames.borrow().get(&(hwnd as usize)).is_some_and(|frame| {
-            frame.enabled
-                && frame
-                    .areas
-                    .iter()
-                    .flatten()
-                    .any(|area| area.contains(point.x, point.y, dpi))
-        })
+    let (enabled, areas) = FRAMES.with(|frames| {
+        frames.borrow().get(&(hwnd as usize))
+            .map_or((false, [None; 3]), |frame| (frame.enabled, frame.areas))
     });
+    let drag = enabled && areas.iter().flatten().any(|area| area.contains(point.x, point.y, dpi));
+    trace_caption(|| format!(
+        "hit hwnd={hwnd:p} client=({}, {}) dpi={dpi} enabled={enabled} areas={areas:?} drag={drag}",
+        point.x, point.y,
+    ));
     if drag { HTCAPTION as LRESULT } else { native }
 }

@@ -152,7 +152,18 @@ function Click-TitleButton([int]$Inset, [string]$Label) {
     [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
 
-$process = Start-Process -FilePath (Resolve-Path $Executable).Path -PassThru
+$captionTrace = Join-Path ([System.IO.Path]::GetTempPath()) ("anilib-caption-" + [guid]::NewGuid() + ".log")
+$previousTraceFlag = $env:ANILIB_CAPTION_DIAGNOSTICS
+$process = $null
+try {
+    $env:ANILIB_CAPTION_DIAGNOSTICS = '1'
+    $process = Start-Process -FilePath (Resolve-Path $Executable).Path -RedirectStandardError $captionTrace -PassThru
+} finally {
+    $env:ANILIB_CAPTION_DIAGNOSTICS = $previousTraceFlag
+    if ($null -eq $process -and (Test-Path -LiteralPath $captionTrace)) {
+        Remove-Item -LiteralPath $captionTrace -Force
+    }
+}
 $priorDpi = [AniLibCaptionSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
     Wait-Until {
@@ -223,5 +234,18 @@ try {
 } finally {
     [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     if ($priorDpi -ne [IntPtr]::Zero) { [void][AniLibCaptionSmoke]::SetThreadDpiAwarenessContext($priorDpi) }
-    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    if (-not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force
+        [void]$process.WaitForExit(3000)
+    }
+    if (Test-Path -LiteralPath $captionTrace) {
+        try {
+            Get-Content -LiteralPath $captionTrace |
+                Where-Object { $_.StartsWith('AniLib caption trace: ') } |
+                Select-Object -First 64 |
+                Write-Output
+        } finally {
+            Remove-Item -LiteralPath $captionTrace -Force
+        }
+    }
 }

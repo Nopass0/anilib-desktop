@@ -1,6 +1,6 @@
 //! Pure geometry for the Windows caption bridge, in logical client pixels.
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct DragRect {
     left: f32,
     top: f32,
