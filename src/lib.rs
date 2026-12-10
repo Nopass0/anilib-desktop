@@ -9,3 +9,7 @@ pub use engine::{
 };
 #[cfg(feature = "offline-ai")]
 pub use engine::{mt, parallax};
+
+#[cfg(test)]
+#[path = "ui/caption_geometry.rs"]
+mod caption_geometry;

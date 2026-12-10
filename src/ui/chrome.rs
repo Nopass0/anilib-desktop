@@ -96,12 +96,13 @@ fn window_button(
         })
 }
 
-fn drag_area(element: Div) -> Div {
-    // The Windows backend maps this real, freshly painted hitbox to
-    // HTCAPTION. Let DefWindowProc handle dragging/snap and double-click:
-    // posting SC_MOVE from a GPUI client click races the input sequence.
+fn drag_area(element: Div, _slot: usize) -> Div {
     #[cfg(windows)]
-    return element.window_control_area(gpui::WindowControlArea::Drag);
+    return element.relative().child(
+        gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
+            windows_caption::record_drag_bounds(window, _slot, bounds);
+        }).absolute().inset_0(),
+    );
 
     #[cfg(not(windows))]
     element.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
@@ -121,6 +122,8 @@ fn search_width(viewport: f32, controls: bool) -> f32 {
 
 impl WindowState {
     pub(super) fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        #[cfg(windows)]
+        windows_caption::begin_frame(window, self.title_menu.is_none() && !window.is_fullscreen());
         let p = self.palette();
         let search_focused = self.search_focus.is_focused(window);
         let maximized = window.is_maximized();
@@ -134,7 +137,7 @@ impl WindowState {
             .child(img(gpui::ImageSource::Resource(gpui::Resource::Embedded(LOGO_PATH.into())))
                 .size(px(20.0)).flex_none())
             .child(div().flex().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD)
-                .child("Ani").child(div().text_color(rgb(p.accent)).child("Lib"))));
+                .child("Ani").child(div().text_color(rgb(p.accent)).child("Lib"))), 0);
 
         let search = div().id("native-search").tab_stop(true).track_focus(&self.search_focus)
             .on_key_down(cx.listener(Self::edit_search))
@@ -161,10 +164,10 @@ impl WindowState {
                 .when(back, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(false, w, cx)))))
             .child(icon_button("history-forward", "forward", "Вперёд · Alt+→", p, forward)
                 .when(forward, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(true, w, cx)))))
-            .child(drag_area(div().flex_1().h_full()));
+            .child(drag_area(div().flex_1().h_full(), 1));
 
         let right = div().h_full().flex_1().min_w_0().flex().items_center().justify_end().gap_1()
-            .child(drag_area(div().flex_1().h_full()))
+            .child(drag_area(div().flex_1().h_full(), 2))
             .child(icon_button("title-random", "dice", "Случайный тайтл с текущей страницы", p, can_pick)
                 .when(can_pick, |b| b.on_click(cx.listener(|s, _, w, cx| {
                     if let Content::Feed(feed) = &s.content {

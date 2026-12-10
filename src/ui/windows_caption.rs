@@ -49,3 +49,119 @@ pub(super) fn activate(window: &Window, action: CaptionAction) {
     };
     post(hwnd, WM_SYSCOMMAND, command as usize, 0);
 }
+
+#[path = "caption_geometry.rs"]
+mod geometry;
+
+use geometry::{DragRect, screen_point};
+use gpui::{Bounds, Pixels};
+use std::{cell::RefCell, collections::HashMap};
+use windows_sys::Win32::{
+    Foundation::{LPARAM, LRESULT, POINT, WPARAM},
+    Graphics::Gdi::ScreenToClient,
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{HTCAPTION, HTCLIENT, WM_NCDESTROY, WM_NCHITTEST},
+    },
+};
+
+const SUBCLASS: usize = 1;
+
+type HitAreas = [Option<DragRect>; 3];
+
+struct CaptionFrame {
+    enabled: bool,
+    areas: HitAreas,
+}
+
+thread_local! {
+    // HWNDs and their callbacks are both owned by the GPUI UI thread.
+    static FRAMES: RefCell<HashMap<usize, CaptionFrame>> = RefCell::new(HashMap::new());
+}
+
+/// Install once per own window and reset areas before a new titlebar paints.
+/// Overlays and fullscreen opt out so stale rectangles cannot claim mouse input.
+pub(super) fn begin_frame(window: &Window, enabled: bool) {
+    let Some(hwnd) = hwnd(window) else { return };
+    let key = hwnd as usize;
+    let installed = FRAMES.with(|frames| frames.borrow().contains_key(&key));
+    // SAFETY: GPUI supplied its own live HWND on the UI thread. The callback
+    // carries no borrowed pointer, and removes itself at WM_NCDESTROY.
+    if !installed && unsafe { SetWindowSubclass(hwnd, Some(hit_test), SUBCLASS, 0) } == 0 {
+        log::warn!("Could not attach the Windows caption hit-test bridge");
+        return;
+    }
+    FRAMES.with(|frames| {
+        frames.borrow_mut().insert(
+            key,
+            CaptionFrame {
+                enabled,
+                areas: [None; 3],
+            },
+        );
+    });
+}
+
+/// Save an actual painted area for the brand or one empty strip; never
+/// classify the search and caption button elements as draggable.
+pub(super) fn record_drag_bounds(window: &Window, slot: usize, bounds: Bounds<Pixels>) {
+    let Some(hwnd) = hwnd(window) else { return };
+    let area = DragRect::new(
+        bounds.origin.x.into(),
+        bounds.origin.y.into(),
+        bounds.size.width.into(),
+        bounds.size.height.into(),
+    );
+    FRAMES.with(|frames| {
+        if let Some(frame) = frames.borrow_mut().get_mut(&(hwnd as usize)) {
+            if frame.enabled
+                && let Some(item) = frame.areas.get_mut(slot)
+            {
+                *item = area;
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn hit_test(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        FRAMES.with(|frames| {
+            frames.borrow_mut().remove(&(hwnd as usize));
+        });
+        // SAFETY: remove the exact pair inserted on this HWND.
+        unsafe { RemoveWindowSubclass(hwnd, Some(hit_test), id) };
+    }
+    // SAFETY: pass the original message and arguments down the Win32 chain
+    // without holding Rust state. Preserve resize and other non-client zones.
+    let native = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message != WM_NCHITTEST || native != HTCLIENT as LRESULT {
+        return native;
+    }
+    let (x, y) = screen_point(lparam);
+    let mut point = POINT { x, y };
+    // SAFETY: the point is writable for the duration of this call and HWND
+    // belongs to the window currently delivering the message.
+    if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
+        return native;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let drag = FRAMES.with(|frames| {
+        frames.borrow().get(&(hwnd as usize)).is_some_and(|frame| {
+            frame.enabled
+                && frame
+                    .areas
+                    .iter()
+                    .flatten()
+                    .any(|area| area.contains(point.x, point.y, dpi))
+        })
+    });
+    if drag { HTCAPTION as LRESULT } else { native }
+}
