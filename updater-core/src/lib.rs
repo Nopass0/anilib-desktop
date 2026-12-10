@@ -117,6 +117,8 @@ pub struct VerifiedRelease {
     channel: Channel,
     version: Version,
     sequence: u64,
+    issued_at: u64,
+    expires_at: u64,
     url: String,
     length: u64,
     sha256: [u8; 32],
@@ -133,6 +135,26 @@ impl VerifiedRelease {
 
     pub fn length(&self) -> u64 {
         self.length
+    }
+
+    /// Check whether the signed validity window includes trusted UTC epoch
+    /// seconds `now`. Issuance is inclusive and expiry is exclusive.
+    ///
+    /// Returns [Error::InvalidTime] for an expired release or a clock before
+    /// issuance. This does not check current installation state or trust
+    /// changes: verify the manifest again after a trust change.
+    pub fn require_fresh(&self, now: u64) -> Result<(), Error> {
+        validate_window(self.issued_at, self.expires_at, now)
+    }
+}
+
+fn validate_window(issued_at: u64, expires_at: u64, now: u64) -> Result<(), Error> {
+    if issued_at > now || expires_at <= now
+        || expires_at.saturating_sub(issued_at) > MAX_LIFETIME
+    {
+        Err(Error::InvalidTime)
+    } else {
+        Ok(())
     }
 }
 
@@ -173,12 +195,7 @@ pub fn verify_manifest(
     {
         return Err(Error::WrongChannel);
     }
-    if m.issued_at > now
-        || m.expires_at <= now
-        || m.expires_at.saturating_sub(m.issued_at) > MAX_LIFETIME
-    {
-        return Err(Error::InvalidTime);
-    }
+    validate_window(m.issued_at, m.expires_at, now)?;
     if m.sequence <= installed.highest_sequence {
         return Err(Error::Replay);
     }
@@ -205,6 +222,8 @@ pub fn verify_manifest(
         channel: m.channel,
         version: m.version,
         sequence: m.sequence,
+        issued_at: m.issued_at,
+        expires_at: m.expires_at,
         url: expected_url,
         length: m.asset_bytes,
         sha256: parse_sha256(&m.asset_sha256).ok_or(Error::InvalidManifest)?,
@@ -331,12 +350,17 @@ impl InstallState {
     /// Plan a one-shot launch without replacing the working application.
     ///
     /// Persist the returned record atomically after the immutable inactive slot
-    /// is synced. Do not touch the active slot or migrate its user data in place.
-    pub fn stage(&self, payload: VerifiedPayload) -> Result<Self, Error> {
+    /// is synced. Sample `now` from the trusted local UTC epoch clock after
+    /// download and verification, directly before staging. An expired release
+    /// cannot advance anti-replay state. An already accepted local trial is
+    /// a distinct persisted decision; the manifest does not expire that trial.
+    /// Do not touch the active slot or migrate its user data in place.
+    pub fn stage(&self, payload: VerifiedPayload, now: u64) -> Result<Self, Error> {
         if self.trial.is_some() {
             return Err(Error::Busy);
         }
         let r = payload.release;
+        r.require_fresh(now)?;
         if r.channel != self.channel {
             return Err(Error::WrongChannel);
         }
@@ -528,10 +552,29 @@ mod tests {
     }
 
     #[test]
+    fn signed_window_is_rechecked_after_payload_verification() {
+        let installed = versions();
+        for (now, expected) in [(399, false), (400, true), (599, true), (600, false), (601, false)] {
+            let release = verify(trusted(), &installed).unwrap();
+            assert_eq!(release.require_fresh(now).is_ok(), expected);
+            let payload = verify_payload(release, FIXTURE).unwrap();
+            let result = installed.stage(payload, now);
+            if expected {
+                let staged = result.unwrap();
+                assert_eq!(staged.active(), installed.active());
+                assert_eq!(staged.highest_sequence, 11);
+            } else {
+                assert_eq!(result.unwrap_err(), Error::InvalidTime);
+                assert!(verify(trusted(), &installed).is_ok());
+            }
+        }
+    }
+
+    #[test]
     fn persisted_trial_is_one_shot_and_rollback_blocks_replay() {
         let installed = versions();
         let verified = verify_payload(verify(trusted(), &installed).unwrap(), FIXTURE).unwrap();
-        let staged = installed.stage(verified).unwrap();
+        let staged = installed.stage(verified, CLOCK).unwrap();
         assert_eq!(staged.active(), &version("1.0.0"));
         assert_eq!(staged.confirm(&version("1.1.0")).unwrap_err(), Error::InvalidActivation);
         let (started, next) = staged.start_trial().unwrap();

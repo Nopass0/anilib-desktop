@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowE
 
 use crate::api::models::*;
 use crate::api::{resolve_video_url, AnimeApi};
-use crate::auth::{authorize_url, inspect_callback, parse_token, CallbackOutcome, Pkce, OAUTH_CLIENT_ID, REDIRECT_URI};
+use crate::auth::{authorize_url, inspect_callback, import_comparison_session, CallbackOutcome, Pkce, OAUTH_CLIENT_ID, REDIRECT_URI};
 use crate::error::{AppError, AppResult};
 use crate::events::{names, EventSink, TauriSink};
 use crate::checkpoints::{Checkpoint, CheckpointStore};
@@ -30,6 +30,8 @@ use crate::translate::{Translator, TranslatorConfig, TranslatorStatus};
 pub struct AppState {
     /// Typed API.
     pub api: AnimeApi,
+    /// Serializes login, import and logout transitions across windows.
+    pub auth_transition: tokio::sync::Mutex<()>,
     /// Media pipeline.
     pub media: Arc<MediaManager>,
     /// OCR.
@@ -134,6 +136,7 @@ pub async fn auth_status(state: State<'_, AppState>) -> AppResult<Option<User>> 
 /// [`AppError::Auth`] if the user closes the window, denies access or the exchange fails.
 #[tauri::command]
 pub async fn auth_login(app: AppHandle, state: State<'_, AppState>) -> AppResult<User> {
+    let _transition = state.auth_transition.try_lock().map_err(|_| auth_busy())?;
     let pkce = Pkce::generate();
     let url: tauri::Url = authorize_url(&pkce).parse().map_err(|e: url::ParseError| AppError::Other(e.to_string()))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
@@ -183,7 +186,7 @@ pub async fn auth_login(app: AppHandle, state: State<'_, AppState>) -> AppResult
     };
     let token = state
         .api
-        .client()
+        .persistent_client()
         .token_request(json!({
             "grant_type": "authorization_code",
             "client_id": OAUTH_CLIENT_ID,
@@ -192,40 +195,46 @@ pub async fn auth_login(app: AppHandle, state: State<'_, AppState>) -> AppResult
             "code": code,
         }))
         .await?;
-    state.api.client().tokens().set(Some(token))?;
-    state.api.client().cache().clear();
+    let regular = state.api.persistent_client();
+    regular.tokens().set(Some(token))?;
+    regular.cache().clear();
+    state.api.set_comparison(None);
     let me = state.api.me().await?;
     TauriSink(app.clone()).emit_json(names::AUTH_CHANGED, serde_json::to_value(&me)?);
     Ok(me)
 }
 
-/// Logs in with a token copied from the website (`localStorage.getItem("auth")`).
-///
-/// # Arguments
-/// * `json` – raw JSON text containing `access_token`.
-#[tauri::command]
-pub async fn auth_import(app: AppHandle, state: State<'_, AppState>, json: String) -> AppResult<User> {
-    let v: serde_json::Value = serde_json::from_str(json.trim())?;
-    let token = parse_token(&v)?;
-    state.api.client().tokens().set(Some(token))?;
-    state.api.client().cache().clear();
-    match state.api.me().await {
-        Ok(me) => {
-            TauriSink(app).emit_json(names::AUTH_CHANGED, serde_json::to_value(&me)?);
-            Ok(me)
-        }
-        Err(e) => {
-            state.api.client().tokens().set(None)?;
-            Err(e)
-        }
-    }
+fn auth_busy() -> AppError {
+    AppError::Auth("Дождитесь завершения текущей операции входа".into())
 }
 
-/// Forgets the token.
+/// Accepts a raw bearer or session JSON from the main window. Only the verified,
+/// in-memory client becomes active; an invalid import leaves the current session intact.
+#[tauri::command]
+pub async fn auth_import(window: tauri::WebviewWindow, app: AppHandle, state: State<'_, AppState>, json: String) -> AppResult<User> {
+    let url = window.url()?;
+    let bundled = matches!((url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")))
+        && url.port().is_none() && url.username().is_empty() && url.password().is_none();
+    let dev = cfg!(debug_assertions)
+        && app.config().build.dev_url.as_ref().is_some_and(|local| local.origin() == url.origin());
+    if window.label() != "main" || !(bundled || dev) {
+        return Err(AppError::Auth("Импорт доступен только в основном окне AniLib".into()));
+    }
+    let _transition = state.auth_transition.try_lock().map_err(|_| auth_busy())?;
+    let me = import_comparison_session(&state.api, json).await?;
+    TauriSink(app).emit_json(names::AUTH_CHANGED, serde_json::to_value(&me)?);
+    Ok(me)
+}
+
+/// Forgets both temporary and regular credentials on explicit logout.
 #[tauri::command]
 pub fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    state.api.client().tokens().set(None)?;
-    state.api.client().cache().clear();
+    let _transition = state.auth_transition.try_lock().map_err(|_| auth_busy())?;
+    let regular = state.api.persistent_client();
+    regular.tokens().set(None)?;
+    regular.cache().clear();
+    state.api.set_comparison(None);
     TauriSink(app).emit_json(names::AUTH_CHANGED, serde_json::Value::Null);
     Ok(())
 }

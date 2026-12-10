@@ -159,11 +159,13 @@ impl StateStore {
     }
 
     /// Save one verified inactive trial after the host prepared that slot.
-    /// This does not assert that the host extracted or synced app files.
-    pub fn stage(&mut self, payload: VerifiedPayload) -> Result<Slot, Error> {
+    /// `now` is trusted UTC epoch seconds sampled after payload verification.
+    /// A time rejection does not change the journal. This does not assert
+    /// that the host extracted or synced app files.
+    pub fn stage(&mut self, payload: VerifiedPayload, now: u64) -> Result<Slot, Error> {
         let slot = self.inactive()?;
         self.slot_path(slot)?;
-        let state = self.record.state.stage(payload)?;
+        let state = self.record.state.stage(payload, now)?;
         self.replace(state, self.record.active_slot)?;
         Ok(slot)
     }
@@ -409,6 +411,7 @@ mod tests {
         VerifiedPayload {
             release: super::super::VerifiedRelease {
                 channel: Channel::Stable, version: version(target), sequence,
+                issued_at: 10, expires_at: 20,
                 url: String::new(), length: 0, sha256: [0; 32],
             }
         }
@@ -444,7 +447,7 @@ mod tests {
         fs::create_dir(&candidate).unwrap();
         fs::write(good.join("marker"), b"known-good bytes").unwrap();
         fs::write(candidate.join("marker"), b"candidate bytes").unwrap();
-        initial.stage(payload("1.1.0", 5)).unwrap();
+        initial.stage(payload("1.1.0", 5), 15).unwrap();
         assert!(!initial.recover_interrupted().unwrap());
         drop(initial);
         assert_eq!(f.child("interrupted").code(), Some(73));
@@ -453,17 +456,45 @@ mod tests {
         assert_eq!(recovered.active().unwrap(), (Slot::A, &version("1.0.0")));
         assert_eq!(fs::read(good.join("marker")).unwrap(), b"known-good bytes");
         assert_eq!(fs::read(candidate.join("marker")).unwrap(), b"candidate bytes");
-        assert!(matches!(recovered.stage(payload("1.1.0", 5)), Err(Error::Plan(PlanError::Replay))));
-        assert!(matches!(recovered.stage(payload("1.0.1", 6)), Err(Error::Plan(PlanError::NotAnUpgrade))));
+        assert!(matches!(recovered.stage(payload("1.1.0", 5), 15), Err(Error::Plan(PlanError::Replay))));
+        assert!(matches!(recovered.stage(payload("1.0.1", 6), 15), Err(Error::Plan(PlanError::NotAnUpgrade))));
         drop(recovered);
         assert!(!f.open().recover_interrupted().unwrap());
+    }
+
+    #[test]
+    fn stale_candidate_leaves_durable_record_and_both_slots_intact() {
+        let f = Fixture::new();
+        let mut store = f.initialize();
+        let record = f.0.join(STATE);
+        let before = fs::read(&record).unwrap();
+        let active = store.slot_path(Slot::A).unwrap();
+        let inactive = store.slot_path(Slot::B).unwrap();
+        for (slot, bytes) in [(&active, b"good"), (&inactive, b"next")] {
+            fs::create_dir(slot).unwrap();
+            fs::write(slot.join("marker"), bytes).unwrap();
+        }
+        for now in [9, 20, 21] {
+            assert!(matches!(
+                store.stage(payload("1.1.0", 5), now),
+                Err(Error::Plan(PlanError::InvalidTime))
+            ));
+            assert_eq!(fs::read(&record).unwrap(), before);
+        }
+        drop(store);
+        let mut reopened = f.open();
+        assert_eq!(reopened.active().unwrap(), (Slot::A, &version("1.0.0")));
+        assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
+        assert_eq!(fs::read(inactive.join("marker")).unwrap(), b"next");
+        // The expired attempt did not burn the version or sequence.
+        assert_eq!(reopened.stage(payload("1.1.0", 5), 19).unwrap(), Slot::B);
     }
 
     #[test]
     fn confirmation_changes_active_slot_on_disk() {
         let f = Fixture::new();
         let mut a = f.initialize();
-        a.stage(payload("1.1.0", 5)).unwrap();
+        a.stage(payload("1.1.0", 5), 15).unwrap();
         a.start_trial().unwrap();
         assert!(matches!(a.confirm(&version("1.0.2")), Err(Error::Plan(PlanError::InvalidActivation))));
         a.confirm(&version("1.1.0")).unwrap();
@@ -487,7 +518,7 @@ mod tests {
         assert!(matches!(StateStore::open(&f.0, Channel::Experimental), Err(Error::InvalidRecord)));
         store = f.open();
         fs::write(&path, b"changed while locked").unwrap();
-        assert!(matches!(store.stage(payload("1.1.0", 5)), Err(Error::Changed)));
+        assert!(matches!(store.stage(payload("1.1.0", 5), 15), Err(Error::Changed)));
         assert_eq!(fs::read(&path).unwrap(), b"changed while locked");
         drop(store);
         assert!(matches!(StateStore::open(&f.0, Channel::Stable), Err(Error::InvalidRecord)));
@@ -506,10 +537,10 @@ mod tests {
         // FILE_SHARE_READ with neither WRITE nor DELETE. Reads can still
         // verify the committed bytes, but Windows must decline replacement.
         let read_only_open = OpenOptions::new().read(true).share_mode(0x1).open(&path).unwrap();
-        assert!(matches!(store.stage(payload("1.1.0", 5)), Err(Error::Io(_))));
+        assert!(matches!(store.stage(payload("1.1.0", 5), 15), Err(Error::Io(_))));
         assert_eq!(fs::read(&path).unwrap(), original);
         drop(read_only_open);
-        assert_eq!(store.stage(payload("1.1.0", 5)).unwrap(), Slot::B);
+        assert_eq!(store.stage(payload("1.1.0", 5), 15).unwrap(), Slot::B);
     }
 
     #[cfg(unix)]
@@ -520,7 +551,7 @@ mod tests {
         let path = f.0.join(STATE);
         let original = fs::read(&path).unwrap();
         std::os::unix::fs::symlink(".", f.0.join("slot-b")).unwrap();
-        assert!(matches!(store.stage(payload("1.1.0", 5)), Err(Error::UnsafePath)));
+        assert!(matches!(store.stage(payload("1.1.0", 5), 15), Err(Error::UnsafePath)));
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 }

@@ -1,6 +1,6 @@
 # AniLib updater core
 
-Reusable Rust verification and launch planning for two separate Windows products. This crate does **not** yet fetch release metadata, download installers, change files, show update prompts, or launch a process. User-facing auto-update must stay off until trusted keys, a release signer, and the platform launcher are connected and verified.
+Reusable Rust verification and launch planning for two separate Windows products. An optional transport can check release metadata; the app does **not** download installers, apply updates, show update prompts, or launch a trial through this crate. The standalone prototype can write its private journal only when invoked explicitly. User-facing auto-update must stay off until trusted keys, a release signer, and the platform launcher are connected and verified.
 
 ## Publisher protocol (format 1)
 
@@ -18,7 +18,7 @@ Reusable Rust verification and launch planning for two separate Windows products
 2. Verify the detached manifest and show the available update only after validation. Preserve the ordinary running application's data and provide a cancel path. Revalidate after stale metadata/clock expiry.
 3. Download to a unique inactive private staging area, enforce the length while streaming, sync it, and call `verify_payload` on the exact candidate. Do not replace or reopen the path by untrusted name after validation. On Windows enforce user-only persistence, reject reparse points, and serialize updates with an instance lock.
 4. Prepare an immutable inactive app slot without replacing the working slot. The OS launcher, rather than the verification crate, owns unpacking/installing, restricted child execution, atomic Windows state replacement, retry/timeout, and filesystem durability. A normal replacement-mode NSIS install by itself is **not** this A/B path.
-5. Serialize and durably store the result of `stage`. On the launch supervisor's next attempt, persist `start_trial` before spawning the trial. Only after an application-specific startup handshake tied to that process/launch attempt and version should the supervisor persist `confirm`. A missing handshake, failed child, or interrupted launch restores the known-good app via `rollback`. Never migrate the previous version's shared user data in place before confirmation. Both the highest sequence and highest accepted version survive rollback so a failed release doesn't repeatedly launch.
+5. Sample the trusted local UTC clock after byte verification and pass the epoch seconds to `stage`. A manifest is valid from issuance (inclusive) until expiry (exclusive); refusing it never advances the installed high-water mark. A later launch of an already durably accepted trial uses its local journal, not the expired remote offer. Serialize and durably store the result of `stage`. On the launch supervisor's next attempt, persist `start_trial` before spawning the trial. Only after an application-specific startup handshake tied to that process/launch attempt and version should the supervisor persist `confirm`. A missing handshake, failed child, or interrupted launch restores the known-good app via `rollback`. Never migrate the previous version's shared user data in place before confirmation. Both the highest sequence and highest accepted version survive rollback so a failed release doesn't repeatedly launch.
 6. Deliver the updater only after signer, metadata, Windows install/restart/locked file paths and restart-after-failure have passed real end-to-end tests.
 
 The signed manifest is separate from Authenticode: it protects update validation inside the product but does not remove SmartScreen warnings from an unsigned installer.
@@ -29,7 +29,7 @@ The signed manifest is separate from Authenticode: it protects update validation
 cargo test --locked --manifest-path updater-core/Cargo.toml
 ```
 
-Tests use synthetic byte fixtures, a disposable signature key, and modeled persisted state. They exercise wrong signer and tampering, cross-channel and URL rejection, replay/downgrade, expiry, size/hash mismatch, and rollback after a recorded failed trial. No real release keys or accounts are used.
+Tests use synthetic byte fixtures, a disposable signature key, and isolated persisted state. They also verify that expiry after a long download or a clock before issuance leaves the journal and both slots untouched. They exercise wrong signer and tampering, cross-channel and URL rejection, replay/downgrade, expiry, size/hash mismatch, and rollback after a recorded failed trial. No real release keys or accounts are used.
 
 ## Offline publisher and release validation
 
