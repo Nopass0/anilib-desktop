@@ -136,3 +136,10 @@ keeps its inherited response pipe open. The caller cancels without fabricating
 an EOF, then separately reaps the child and completes the reader. Reopening
 the journal still selects the known-good executable. This test does not
 implement the Windows launcher's production timeout policy.
+
+The trial supervisor can wait on a bounded queue driven by the inherited
+readiness pipe. The caller can shorten (but never extend) the original
+monotonic deadline. An exact response without an explicit EOF, a
+disconnected reader, or a held-open pipe never activates the trial slot.
+The launcher must still own process/pipe cleanup; this prototype does not
+install or launch the actual desktop app.

@@ -1,9 +1,10 @@
 //! Bind a journaled trial to the original child and its one-shot proof.
-//! This is not a transport loop or an installed-app launcher.
+//! The wait below receives events from an inherited endpoint; it never launches an installed app.
 
 use std::{
     io,
     process::Child,
+    sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -22,6 +23,8 @@ pub enum Error {
     Exited,
     /// The original process handle could not be checked.
     Process(io::Error),
+    /// A trusted endpoint reader failed or stopped before sending explicit EOF.
+    Transport(io::Error),
     /// The journal could not be read or updated safely.
     Journal(state_store::Error),
 }
@@ -155,6 +158,54 @@ impl BoundTrial<'_, '_> {
             .store
             .confirm(&self.trial.plan.version)
             .map_err(Error::Journal)
+    }
+
+    /// Wait for one complete readiness message from the trusted pipe reader.
+    ///
+    /// Each successful event is a nonempty owned read chunk or an explicit
+    /// EOF (`None`). Use a bounded queue and forward only bytes from the
+    /// inherited endpoint. Disconnect without a preceding EOF is an error,
+    /// never readiness. `max_block` can tighten but cannot extend the trial
+    /// deadline. The method uses monotonic time on both sides of every receive.
+    ///
+    /// On timeout, reader failure, invalid proof or early process exit, the
+    /// known-good slot remains active unless the journal reports uncertainty.
+    /// The caller still owns and must close the transport, stop the rejected
+    /// process, and reclaim any reader; this method does not join threads.
+    pub fn wait_for_response(
+        mut self,
+        endpoint: &Receiver<io::Result<Option<Vec<u8>>>>,
+        max_block: Duration,
+    ) -> Result<(), Error> {
+        let start = Instant::now();
+        let deadline = start.checked_add(max_block)
+            .map_or(self.trial.until, |limit| limit.min(self.trial.until));
+        let failure = loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break Error::Readiness(readiness::Error::Clock);
+            }
+            let event = endpoint.recv_timeout(deadline.duration_since(now));
+            let now = Instant::now();
+            if now >= deadline {
+                break Error::Readiness(readiness::Error::Clock);
+            }
+            match event {
+                Ok(Ok(Some(chunk))) => {
+                    if let Err(error) = self.push(now, &chunk) {
+                        break error;
+                    }
+                }
+                Ok(Ok(None)) => return self.finish_at_eof(now),
+                Ok(Err(error)) => break Error::Transport(error),
+                Err(RecvTimeoutError::Timeout) => break Error::Readiness(readiness::Error::Clock),
+                Err(RecvTimeoutError::Disconnected) => break Error::Transport(io::Error::new(
+                    io::ErrorKind::UnexpectedEof, "readiness reader disconnected without EOF",
+                )),
+            }
+        };
+        self.cancel()?;
+        Err(failure)
     }
 
     /// Cancel before EOF, e.g. after platform transport or spawn supervision

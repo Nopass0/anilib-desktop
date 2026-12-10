@@ -620,7 +620,7 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "reader-disconnect"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"));
         for mode in modes {
             let fixture = Fixture::new();
@@ -638,7 +638,11 @@ mod tests {
             store.stage(payload("1.1.0", 5), 15).unwrap();
             let trial = PreparedTrial::begin(&mut store, Instant::now(), Duration::from_secs(15)).unwrap();
             assert_eq!(trial.plan().slot, Slot::B);
-            let child_mode = if mode == "blocked-rollback" { "wrong" } else { mode };
+            let child_mode = match mode {
+                "blocked-rollback" => "wrong",
+                "reader-disconnect" => "good",
+                other => other,
+            };
             let mut child = Reap(
                 Command::new(inactive.join(name)).args(["--exact", "state_store::tests::readiness_pipe_child"])
                     .env("ANILIB_TEST_PRIVATE_PIPE_MODE", child_mode)
@@ -666,9 +670,12 @@ mod tests {
                     rx.recv_timeout(Duration::from_millis(150)), Err(mpsc::RecvTimeoutError::Timeout)
                 ), "the child's private endpoint must still be open");
                 assert!(child.0.try_wait().unwrap().is_none());
-                let mut bound = trial.bind(&mut child.0);
-                bound.push(Instant::now(), &prefix).unwrap();
-                bound.cancel().unwrap();
+                let bound = trial.bind(&mut child.0);
+                let (events_tx, events_rx) = mpsc::sync_channel(1);
+                events_tx.send(Ok(Some(prefix.to_vec()))).unwrap();
+                assert!(matches!(bound.wait_for_response(&events_rx, Duration::from_millis(150)),
+                    Err(TrialError::Readiness(ReadinessError::Clock))));
+                drop(events_tx);
                 assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
                 // Cancellation is separate from process cleanup. Killing
                 // the copied fixture unblocks the transport reader.
@@ -708,24 +715,39 @@ mod tests {
                 // deny deletion/replacement until the scan handle closes.
                 OpenOptions::new().read(true).share_mode(0x1).open(&journal).unwrap()
             });
-            let mut bound = trial.bind(&mut child.0);
-            if mode == "empty" {
-                assert!(bytes.is_empty());
+            let outcome = if matches!(mode, "good" | "reader-disconnect") {
+                let (events_tx, events_rx) = mpsc::sync_channel(2);
+                events_tx.send(Ok(Some(bytes))).unwrap();
+                if mode == "good" {
+                    events_tx.send(Ok(None)).unwrap();
+                }
+                drop(events_tx);
+                trial.bind(&mut child.0).wait_for_response(&events_rx, Duration::from_secs(2))
             } else {
-                if mode == "truncated" {
-                    assert_eq!(bytes.len(), 7);
-                }
-                let result = bound.push(Instant::now(), &bytes);
-                if matches!(child_mode, "wrong" | "suffix") {
-                    assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response))));
+                let mut bound = trial.bind(&mut child.0);
+                if mode == "empty" {
+                    assert!(bytes.is_empty());
                 } else {
-                    result.unwrap();
+                    if mode == "truncated" {
+                        assert_eq!(bytes.len(), 7);
+                    }
+                    let result = bound.push(Instant::now(), &bytes);
+                    if matches!(child_mode, "wrong" | "suffix") {
+                        assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response))));
+                    } else {
+                        result.unwrap();
+                    }
                 }
-            }
-            let outcome = bound.finish_at_eof(Instant::now());
+                bound.finish_at_eof(Instant::now())
+            };
             match mode {
                 "good" => outcome.unwrap(),
                 "exited" => assert!(matches!(outcome, Err(TrialError::Exited))),
+                "reader-disconnect" => {
+                    assert!(matches!(outcome, Err(TrialError::Transport(ref error))
+                        if error.kind() == io::ErrorKind::UnexpectedEof));
+                    assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
+                }
                 "empty" | "truncated" => {
                     assert!(matches!(outcome, Err(TrialError::Readiness(ReadinessError::Eof))));
                     assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
