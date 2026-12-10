@@ -445,7 +445,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated X11 display"]
     fn native_account_avatar_smoke() {
-        use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, size};
+        use gpui::{App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, size};
 
         fn picture(color: [u8; 4]) -> Arc<Image> {
             let mut bytes = std::io::Cursor::new(Vec::new());
@@ -464,8 +464,19 @@ mod tests {
             let view = cx.new(|_| SignIn::new(api.clone(), runtime));
             let shown = view.clone();
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
-            cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default() }, move |_, _| shown).unwrap();
+            let fixture_window = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("AniLib Profile Fixture".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("ru.anilib.native.profile-fixture".into()),
+                ..Default::default()
+            }, move |window, _| {
+                window.activate_window();
+                shown
+            }).unwrap();
+            cx.activate(true);
             let executor = cx.background_executor().clone();
             let phase = move |id| Phase::SignedIn {
                 user: User { id, username: format!("Тестовый профиль {id}"), avatar: None },
@@ -481,7 +492,10 @@ mod tests {
                     state.finish_avatar(1, 7, Some(first.clone()), cx);
                     assert!(state.avatar.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &first)));
                 }).unwrap();
-                println!("PROFILE_FIXTURE_A");
+                fixture_window.update(cx, |_, window, _| {
+                    window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_A"));
+                    window.refresh();
+                }).unwrap();
                 executor.timer(delay).await;
                 view.update(cx, |state, cx| {
                     state.cancel(cx);
@@ -492,14 +506,20 @@ mod tests {
                     state.finish_avatar(3, 9, Some(second.clone()), cx);
                     assert!(state.avatar.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &second)));
                 }).unwrap();
-                println!("PROFILE_FIXTURE_B");
+                fixture_window.update(cx, |_, window, _| {
+                    window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_B"));
+                    window.refresh();
+                }).unwrap();
                 executor.timer(delay).await;
                 view.update(cx, |state, cx| {
                     state.cancel(cx);
                     state.finish_avatar(3, 9, Some(second), cx);
                     assert!(state.avatar.is_none());
                 }).unwrap();
-                println!("PROFILE_FIXTURE_GUEST");
+                fixture_window.update(cx, |_, window, _| {
+                    window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_GUEST"));
+                    window.refresh();
+                }).unwrap();
                 executor.timer(delay).await;
                 completed.store(true, std::sync::atomic::Ordering::SeqCst);
                 cx.update(|app| app.quit()).unwrap();

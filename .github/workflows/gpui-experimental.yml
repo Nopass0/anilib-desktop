@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - name: Install X11 and font libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth imagemagick
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth x11-utils imagemagick
       - run: rustc -Vv
       - run: cargo test --locked --no-default-features --lib
       - run: cargo build --locked
@@ -115,6 +115,7 @@ jobs:
             target/avatar-smoke/B.png
             target/avatar-smoke/GUEST.png
             target/avatar-smoke/fixture.log
+            target/avatar-smoke/window.log
           if-no-files-found: ignore
       - name: Check built-in translation service
         if: runner.os == 'Linux'
