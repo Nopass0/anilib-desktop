@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - name: Install X11 and font libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth x11-utils imagemagick
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth x11-utils imagemagick openbox
       - run: rustc -Vv
       - run: cargo test --locked --no-default-features --lib
       - run: cargo build --locked
@@ -103,6 +103,9 @@ jobs:
           New-Item -ItemType Directory -Force $prefs | Out-Null
           '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
           ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+      - name: Test the avatar screenshot gate
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s tools -p test_verify_avatar_frame.py
       - name: Open a native account window and verify avatar pixels
         if: runner.os == 'Linux'
         run: xvfb-run -a -s '-screen 0 1440x960x24 -nolisten tcp' bash tools/capture-avatar-smoke.sh target/avatar-smoke
@@ -116,6 +119,10 @@ jobs:
             target/avatar-smoke/GUEST.png
             target/avatar-smoke/fixture.log
             target/avatar-smoke/window.log
+            target/avatar-smoke/wm.log
+            target/avatar-smoke/*.diagnostic.log
+            target/avatar-smoke/*.pending.png
+            target/avatar-smoke/*.window.png
           if-no-files-found: ignore
       - name: Check built-in translation service
         if: runner.os == 'Linux'

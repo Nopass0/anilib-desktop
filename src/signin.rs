@@ -455,6 +455,20 @@ mod tests {
             Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_inner()))
         }
 
+        async fn await_capture(root: &std::path::Path, state: &str, executor: &gpui::BackgroundExecutor) {
+            let path = root.join(state);
+            for _ in 0..120 {
+                if path.is_file() {
+                    return;
+                }
+                executor.timer(Duration::from_millis(100)).await;
+            }
+            panic!("No screenshot acknowledgement for {state}");
+        }
+
+        let captures = std::path::PathBuf::from(
+            std::env::var_os("ANILIB_TEST_AVATAR_ACK").expect("run tools/capture-avatar-smoke.sh"),
+        );
         let complete = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let completed = complete.clone();
         Application::new().run(move |cx: &mut App| {
@@ -482,7 +496,6 @@ mod tests {
                 user: User { id, username: format!("Тестовый профиль {id}"), avatar: None },
                 _api: api.clone(),
             };
-            let delay = Duration::from_secs(3);
             cx.spawn(async move |cx| {
                 let first = picture([225, 29, 72, 255]);
                 let second = picture([14, 165, 233, 255]);
@@ -496,7 +509,7 @@ mod tests {
                     window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_A"));
                     window.refresh();
                 }).unwrap();
-                executor.timer(delay).await;
+                await_capture(&captures, "A", &executor).await;
                 view.update(cx, |state, cx| {
                     state.cancel(cx);
                     state.generation = 3;
@@ -510,7 +523,7 @@ mod tests {
                     window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_B"));
                     window.refresh();
                 }).unwrap();
-                executor.timer(delay).await;
+                await_capture(&captures, "B", &executor).await;
                 view.update(cx, |state, cx| {
                     state.cancel(cx);
                     state.finish_avatar(3, 9, Some(second), cx);
@@ -520,7 +533,7 @@ mod tests {
                     window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_GUEST"));
                     window.refresh();
                 }).unwrap();
-                executor.timer(delay).await;
+                await_capture(&captures, "GUEST", &executor).await;
                 completed.store(true, std::sync::atomic::Ordering::SeqCst);
                 cx.update(|app| app.quit()).unwrap();
             }).detach();
