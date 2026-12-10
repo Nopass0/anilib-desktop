@@ -97,3 +97,19 @@ the exact candidate, retain its original OS handle, give its child a dedicated
 inherited channel, check the child remains healthy, and only then confirm its
 journal. Never pass the challenge in arguments, environment, logs or shared
 files. A response alone does not authorize changing the active slot.
+
+## Bind readiness to the trial child
+
+`trial_supervisor::PreparedTrial` persists the started record before spawn.
+The trusted launcher then binds the original `Child`, not a PID. Promotion
+requires one exact response, EOF on that private endpoint, and a successful
+nonblocking liveness check on the same handle. A trailing byte, truncation,
+expired clock, or exited child keeps the previous active slot. Journal errors
+are returned rather than treating either update outcome as known.
+
+Tests use real child process handles and deliberately supply response chunks
+and EOF as separate events. The installed launcher must still deliver the
+challenge privately, enforce the transport deadline, stop faulty children
+and their descendants, and recover interrupted trials on restart. A state
+transition is not a guarantee of continued health after commit. User-facing
+updates remain disabled.

@@ -491,6 +491,68 @@ mod tests {
     }
 
     #[test]
+    fn supervised_trial_waiting_child() {
+        if std::env::var_os("ANILIB_TEST_WAIT_ON_STDIN").is_some() {
+            let mut byte = [0u8; 1];
+            std::io::stdin().read_exact(&mut byte).ok();
+        }
+    }
+
+    #[test]
+    fn trial_proof_and_original_live_child_are_required_to_switch_slots() {
+        use crate::{
+            readiness::{encode_response, Error as ReadinessError},
+            trial_supervisor::{Error as TrialError, PreparedTrial},
+        };
+        use std::{process::Stdio, time::{Duration, Instant}};
+
+        for mode in ["good", "exited", "short", "suffix", "late"] {
+            let f = Fixture::new();
+            let mut store = f.initialize();
+            store.stage(payload("1.1.0", 5), 15).unwrap();
+            let start = Instant::now();
+            let wait = Duration::from_secs(5);
+            let trial = PreparedTrial::begin(&mut store, start, wait).unwrap();
+            assert_eq!(trial.plan().slot, Slot::B);
+            let frame = encode_response(trial.challenge());
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "state_store::tests::supervised_trial_waiting_child"])
+                .env("ANILIB_TEST_WAIT_ON_STDIN", "1")
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().unwrap();
+            if mode == "exited" {
+                drop(child.stdin.take());
+                assert!(child.wait().unwrap().success());
+            }
+            let mut bound = trial.bind(&mut child);
+            bound.push(start, &frame[..7]).unwrap();
+            if mode != "short" {
+                bound.push(start, &frame[7..]).unwrap();
+            }
+            if mode == "suffix" {
+                assert!(matches!(bound.push(start, &[0]), Err(TrialError::Readiness(ReadinessError::Response))));
+            }
+            let now = if mode == "late" { start + wait } else { start };
+            let result = bound.finish_at_eof(now);
+            match mode {
+                "good" => assert!(result.is_ok()),
+                "exited" => assert!(matches!(result, Err(TrialError::Exited))),
+                "short" => assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Eof)))),
+                "suffix" => assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Response)))),
+                "late" => assert!(matches!(result, Err(TrialError::Readiness(ReadinessError::Clock)))),
+                _ => unreachable!()
+            }
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+            drop(store);
+            let mut reopened = f.open();
+            assert!(!reopened.recover_interrupted().unwrap());
+            let expect = if mode == "good" { (Slot::B, "1.1.0") } else { (Slot::A, "1.0.0") };
+            assert_eq!(reopened.active().unwrap(), (expect.0, &version(expect.1)));
+        }
+    }
+
+    #[test]
     fn confirmation_changes_active_slot_on_disk() {
         let f = Fixture::new();
         let mut a = f.initialize();
