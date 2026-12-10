@@ -130,3 +130,9 @@ failure without changing the committed bytes or the active slot. After
 releasing the handle, restart recovery must succeed exactly once, and the
 original executable must still start. This is a temporary test layout, not an
 installed AniLib update or an installer guarantee.
+
+The copied-slot fixture also covers a child that writes only a prefix and
+keeps its inherited response pipe open. The caller cancels without fabricating
+an EOF, then separately reaps the child and completes the reader. Reopening
+the journal still selects the known-good executable. This test does not
+implement the Windows launcher's production timeout policy.

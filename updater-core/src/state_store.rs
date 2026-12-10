@@ -587,11 +587,17 @@ mod tests {
             if mode != "empty" {
                 pipe.write_all(&proof[..7]).unwrap();
             }
-            if !matches!(mode.as_str(), "empty" | "truncated") {
+            if !matches!(mode.as_str(), "empty" | "truncated" | "held-pipe") {
                 pipe.write_all(&proof[7..]).unwrap();
             }
             if mode == "suffix" { pipe.write_all(&[0]).unwrap(); }
             pipe.flush().unwrap();
+            if mode == "held-pipe" {
+                // The parent can read a prefix, but this child never sends
+                // EOF while alive. It must not be able to pin the journal.
+                let _ = input.read_exact(&mut [0u8; 1]);
+                return;
+            }
         } // EOF on the real response pipe, not an artificial parent event.
         if mode != "exited" {
             let _ = input.read_exact(&mut [0u8; 1]);
@@ -614,7 +620,7 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"));
         for mode in modes {
             let fixture = Fixture::new();
@@ -640,13 +646,49 @@ mod tests {
                     .spawn().unwrap()
             );
             child.0.stdin.as_mut().unwrap().write_all(trial.challenge()).unwrap();
-            let private_response = child.0.stderr.take().unwrap();
+            let mut private_response = child.0.stderr.take().unwrap();
             let (tx, rx) = mpsc::channel();
+            let (prefix_tx, prefix_rx) = mpsc::channel();
             let reader = thread::spawn(move || {
+                if mode == "held-pipe" {
+                    let mut prefix = [0u8; 7];
+                    private_response.read_exact(&mut prefix).unwrap();
+                    prefix_tx.send(prefix).unwrap();
+                }
                 let mut bytes = Vec::with_capacity(RESPONSE_BYTES + 1);
                 let result = private_response.take((RESPONSE_BYTES + 1) as u64).read_to_end(&mut bytes);
                 let _ = tx.send(result.map(|_| bytes));
             });
+            if mode == "held-pipe" {
+                let prefix = prefix_rx.recv_timeout(Duration::from_secs(8)).expect("private pipe prefix");
+                assert_eq!(prefix.as_slice(), &crate::readiness::encode_response(trial.challenge())[..7]);
+                assert!(matches!(
+                    rx.recv_timeout(Duration::from_millis(150)), Err(mpsc::RecvTimeoutError::Timeout)
+                ), "the child's private endpoint must still be open");
+                assert!(child.0.try_wait().unwrap().is_none());
+                let mut bound = trial.bind(&mut child.0);
+                bound.push(Instant::now(), &prefix).unwrap();
+                bound.cancel().unwrap();
+                assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
+                // Cancellation is separate from process cleanup. Killing
+                // the copied fixture unblocks the transport reader.
+                assert!(child.0.try_wait().unwrap().is_none());
+                drop(child);
+                assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap().is_empty());
+                reader.join().unwrap();
+                drop(store);
+                let mut reopened = fixture.open();
+                assert!(!reopened.recover_interrupted().unwrap());
+                assert_eq!(reopened.active().unwrap(), (Slot::A, &version("1.0.0")));
+                assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
+                assert_eq!(fs::read(inactive.join("marker")).unwrap(), b"next");
+                assert!(Command::new(active.join(name))
+                    .args(["--exact", "state_store::tests::readiness_pipe_child"])
+                    .env_remove("ANILIB_TEST_PRIVATE_PIPE_MODE")
+                    .stdout(Stdio::null()).stderr(Stdio::null())
+                    .status().unwrap().success());
+                continue;
+            }
             let bytes = rx.recv_timeout(Duration::from_secs(8)).expect("readiness pipe deadline").unwrap();
             reader.join().unwrap();
             if mode == "exited" {
