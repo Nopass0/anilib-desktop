@@ -1,0 +1,59 @@
+name: Publish verified AniLib GPUI Preview 3
+on:
+  push:
+    branches: ['release/anilib-publish-verified-preview-3']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: Nopass0/anilib-desktop
+      SOURCE: e9314be0af181f44a889071f6b96dc05f43e82fa
+      TREE: e29aa1156742c5ff1c6d3e7e5900d86a562db854
+      PACKAGE: '48642390536'
+      PACKAGE_SHA: '9121e2aa7cea59b1255d994b5e56b316620c7e89'
+      PACKAGE_BRANCH: 'release/anilib-experimental-build-window-verified'
+      SMOKE: '48642046234'
+      TAG: 'gpui-v0.1.0-experimental.3'
+    steps:
+      - name: Verify source, Windows test, and package provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "$REPO" && "$GITHUB_REF" == 'refs/heads/release/anilib-publish-verified-preview-3' ]]
+          [[ "$(gh api "repos/$REPO/git/ref/heads/experimental" --jq .object.sha)" == "$SOURCE" ]]
+          [[ "$(gh api "repos/$REPO/git/commits/$SOURCE" --jq .tree.sha)" == "$TREE" ]]
+          gh api "repos/$REPO/actions/runs/$PACKAGE" | jq -e --arg h "$PACKAGE_SHA" --arg b "$PACKAGE_BRANCH" '.head_sha == $h and .head_branch == $b and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$REPO/actions/runs/$SMOKE" | jq -e --arg h "$SOURCE" '.head_sha == $h and .head_branch == "experimental" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$REPO/actions/runs/$SMOKE/jobs" | jq -e '.jobs | any(.name == "GPUI / windows-2022" and .conclusion == "success" and (.steps | any(.name == "Drag, maximize, restore, minimize and close a real Windows window" and .conclusion == "success")))' >/dev/null
+          gh api "repos/$REPO/actions/runs/$PACKAGE/artifacts" | jq -e '.artifacts | any(.id == 16453379772 and .name == "anilib-gpui-nightly-windows-x64" and .expired == false and .digest == "sha256:de63d05f14e620c0c71752ca87339a9b0ba80aeba248888a9c4cc53b2524e98c")' >/dev/null
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo 'Preview 3 already exists; refusing to replace it.'
+            exit 1
+          fi
+      - name: Verify artifact checksums and publish only the experimental prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$PACKAGE" --repo "$REPO" --name anilib-gpui-nightly-windows-x64 --dir input
+          tr -d '\r' < input/BUILD-INFO.txt | grep -Fx "source_commit=$SOURCE"
+          tr -d '\r' < input/BUILD-INFO.txt | grep -Fx 'target=x86_64-pc-windows-msvc'
+          tr -d '\r' < input/BUILD-INFO.txt | grep -Fx 'installer_smoke=silent-install-and-uninstall'
+          setup='AniLib-GPUI-0.1.0-nightly.e9314be-x64-setup.exe'
+          portable='AniLib-GPUI-0.1.0-nightly.e9314be-x64-portable.exe'
+          (
+            cd input
+            printf '%s  %s\n' 6b16afb18cc9b19124a57da8cd45cbc70e23dc560d74b28033d2ea2c2c455525 "$setup" 5e1562246cf132478285f4de7e82d5ac3fcabd583bb70d3586da9870bd02a392 "$portable" | sha256sum --check --strict
+          )
+          mkdir output
+          cp -- "input/$setup" output/AniLib-GPUI-Nightly-Setup.exe
+          cp -- "input/$portable" output/AniLib-GPUI-Nightly-Portable.exe
+          (cd output && sha256sum -- AniLib-GPUI-Nightly-Setup.exe AniLib-GPUI-Nightly-Portable.exe > SHA256SUMS.txt)
+          gh release create "$TAG" --repo "$REPO" --target "$SOURCE" --prerelease --latest=false \
+            --title 'AniLib GPUI Nightly experimental.3' \
+            --notes 'Отдельная экспериментальная GPUI-сборка для Windows x64. В нативном Windows-прогоне проверены перетаскивание шапки и оконные кнопки. NSIS: установка и удаление проверены. Стабильная Tauri не заменяется. Authenticode не настроен, сверяйте SHA-256. Автообновление выключено.' \
+            output/AniLib-GPUI-Nightly-Setup.exe output/AniLib-GPUI-Nightly-Portable.exe output/SHA256SUMS.txt
