@@ -14,6 +14,10 @@ mod theme_presets;
 mod themes;
 mod title_context_menu;
 mod title_page;
+mod watch_page;
+mod personal;
+mod discussion;
+mod episode_thumbs;
 
 use std::{
     borrow::Cow,
@@ -26,7 +30,7 @@ use anilib_native::{
     error::{AppError, AppResult},
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyView, App, AppContext as _, AssetSource, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Render,
+    Animation, AnimationExt as _, App, AppContext as _, AssetSource, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Render,
     TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px,
     rgb, size,
 };
@@ -74,6 +78,8 @@ enum Content {
     Loading,
     Feed(Page<AnimeSummary>),
     Title(Box<Title>),
+    Watch(Box<watch_page::WatchPage>),
+    Personal(personal::Personal),
     Error(&'static str),
     Downloads(anilib_native::media::downloads::DownloadSnapshot),
     Static,
@@ -94,17 +100,26 @@ pub(crate) struct WindowState {
     search_focus: FocusHandle,
     title_menu_focus: FocusHandle,
     title_menu: Option<title_context_menu::TitleContextMenu>,
-    account: Option<AnyView>,
+    title_lists: title_page::TitleLists,
+    title_download_status: Option<String>,
+    title_queueing: bool,
+    account: Entity<crate::signin::SignIn>,
+    _account_observation: gpui::Subscription,
     history: History,
     search: String,
     theme: &'static Theme,
     reduce_motion: bool,
+    playback: prefs::PlaybackPreferences,
     ambient: Entity<AmbientLayer>,
     theme_search: String,
     theme_search_focus: FocusHandle,
+    quick_themes: bool,
     preferences: Preferences,
     theme_write_failed: bool,
     settings_scroll: gpui::ScrollHandle,
+    page_scroll: gpui::ScrollHandle,
+    wheel_target: Option<f32>,
+    wheel_frame: std::time::Instant,
     catalog_sort_open: bool,
     catalog_genre_query: String,
     catalog_genre_focus: FocusHandle,
@@ -113,11 +128,23 @@ pub(crate) struct WindowState {
     catalog_year_draft: Option<(bool, String)>,
     generation: u64,
     home_slide: usize,
+    home_hovered: bool,
+    home_changed_at: std::time::Instant,
+    home_details: std::collections::HashMap<i64, Option<(String, String)>>,
     home_filter: feed_filter::FeedFilter,
+    recent: Vec<anilib_native::library::WatchEntry>,
+    recent_covers: std::collections::HashMap<i64, Arc<gpui::RenderImage>>,
+    episode_thumbs: std::collections::HashMap<i64, Arc<gpui::RenderImage>>,
+    #[cfg(windows)]
+    thumbnail_gate: Arc<tokio::sync::Semaphore>,
+    discussion: discussion::Discussion,
     latest: Arc<AtomicU64>,
     slots: Arc<tokio::sync::Semaphore>,
     content: Content,
     filter_dictionaries: FilterDictionaries,
+    media: watch_page::Media,
+    #[cfg(windows)]
+    movie: Option<watch_page::Movie>,
 }
 
 /// Fit the Tauri-sized default to a small display before the platform centers it.
@@ -138,14 +165,10 @@ fn opening_size_keeps_all_window_buttons_on_small_displays() {
     assert_eq!(fit_window_size(Some((800.0, 600.0))), (752.0, 536.0));
 }
 
-/// Build an account view in the host; the shell only mounts it on the account route.
-pub(crate) type AccountFactory = fn(&mut App, &AnimeApi, &Arc<tokio::runtime::Runtime>) -> AnyView;
-
 pub(crate) fn open(
     cx: &mut App,
     runtime: Arc<tokio::runtime::Runtime>,
     api: AnimeApi,
-    account_factory: Option<AccountFactory>,
 ) {
     let display = cx.primary_display().map(|display| {
         let size = display.bounds().size;
@@ -155,7 +178,7 @@ pub(crate) fn open(
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let preferences = Preferences::for_current_user();
     let appearance = preferences.load();
-    let account = account_factory.map(|factory| factory(cx, &api, &runtime));
+    let account = cx.new(|_| crate::signin::SignIn::new(api.clone(), runtime.clone()));
     if let Err(error) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -174,34 +197,56 @@ pub(crate) fn open(
             let shell = cx.new(|cx| {
                 let page_focus = cx.focus_handle();
                 page_focus.focus(window);
+                let account_observation = cx.observe(&account, |_: &mut WindowState, _, cx| cx.notify());
                 let mut state = WindowState {
                     runtime, api, posters: posters::Posters::new(), page_focus, account,
+                    _account_observation: account_observation,
                     search_focus: cx.focus_handle().tab_stop(true),
                     title_menu_focus: cx.focus_handle(),
                     title_menu: None,
+                    title_lists: title_page::TitleLists::Closed,
+                    title_download_status: None,
+                    title_queueing: false,
                     history: History::default(),
                     search: String::new(),
                     theme: appearance.theme,
                     reduce_motion: appearance.reduce_motion,
+                    playback: appearance.playback,
                     ambient: background.clone(),
                     theme_search: String::new(),
                     theme_search_focus: cx.focus_handle().tab_stop(true),
+                    quick_themes: false,
                     preferences,
                     theme_write_failed: false,
                     settings_scroll: gpui::ScrollHandle::new(),
+                    page_scroll: gpui::ScrollHandle::new(),
+                    wheel_target: None,
+                    wheel_frame: std::time::Instant::now(),
                     catalog_sort_open: false,
                     catalog_genre_query: String::new(),
                     catalog_genre_focus: cx.focus_handle().tab_stop(true),
                     catalog_from_focus: cx.focus_handle().tab_stop(true),
                     catalog_to_focus: cx.focus_handle().tab_stop(true),
                     catalog_year_draft: None,
-                    generation: 0, home_slide: 0, home_filter: feed_filter::FeedFilter::All,
+                    generation: 0, home_slide: 0, home_hovered: false, home_changed_at: std::time::Instant::now(),
+                    home_details: Default::default(),
+                    home_filter: feed_filter::FeedFilter::All,
+                    recent: Vec::new(),
+                    recent_covers: Default::default(),
+                    episode_thumbs: Default::default(),
+                    #[cfg(windows)]
+                    thumbnail_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+                    discussion: Default::default(),
                     latest: Arc::new(AtomicU64::new(0)),
                     slots: Arc::new(tokio::sync::Semaphore::new(2)),
                     content: Content::Loading,
                     filter_dictionaries: FilterDictionaries::Idle,
+                    media: watch_page::Media::new(appearance.playback),
+                    #[cfg(windows)]
+                    movie: None,
                 };
                 state.load_route(cx);
+                state.start_home_carousel(window, cx);
                 state
             });
             cx.new(|_| Scene { background, shell })
@@ -233,13 +278,19 @@ impl WindowState {
     fn apply_appearance(&mut self, cx: &mut Context<Self>) {
         let (theme, reduce_motion) = (self.theme, self.reduce_motion);
         self.ambient.update(cx, |layer, cx| layer.configure(theme, reduce_motion, cx));
+        self.save_preferences(cx);
+    }
+
+    fn save_preferences(&mut self, cx: &mut Context<Self>) {
         self.theme_write_failed = false;
         cx.notify();
 
+        let (theme, reduce_motion, playback) = (self.theme, self.reduce_motion, self.playback);
+        self.media.apply_preferences(playback);
         if !self.preferences.available() { return; }
         let preferences = self.preferences.clone();
         let ticket = preferences.new_write();
-        let worker = self.runtime.spawn_blocking(move || preferences.save_if_current(ticket, theme, reduce_motion));
+        let worker = self.runtime.spawn_blocking(move || preferences.save_if_current(ticket, theme, reduce_motion, playback));
         cx.spawn(async move |weak, cx| {
             let failed = !matches!(worker.await, Ok(Ok(())));
             let _ = weak.update(cx, |state, cx| {
@@ -265,6 +316,11 @@ impl WindowState {
         } else {
             match key.key.as_str() {
                 "backspace" => { self.theme_search.pop(); }
+                "escape" if self.quick_themes => {
+                    self.toggle_theme_picker(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 "escape" => { self.theme_search.clear(); self.page_focus.focus(window); }
                 _ => {
                     let Some(text) = key.key_char.as_deref() else { return; };
@@ -340,11 +396,26 @@ impl WindowState {
     }
 
     fn load_route(&mut self, cx: &mut Context<Self>) {
+        self.wheel_target = None;
+        if !matches!(self.history.current(), Route::Catalog(_)) {
+            self.page_scroll = gpui::ScrollHandle::new();
+        }
+        self.home_hovered = false;
+        self.home_changed_at = std::time::Instant::now();
         self.title_menu = None;
+        self.title_lists = title_page::TitleLists::Closed;
+        self.discussion = Default::default();
+        self.episode_thumbs.clear();
+        self.title_download_status = None;
+        self.title_queueing = false;
+        self.quick_themes = false;
+        #[cfg(windows)]
+        { self.flush_video(); self.movie = None; }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.latest.store(generation, Ordering::Relaxed);
         let route = self.history.current().clone();
+        if route.active() == Some(Section::Latest) { self.load_recent(generation, cx); }
         self.search = match &route {
             Route::Feed { query, .. } => query.clone(),
             Route::Catalog(request) => request.query.clone(),
@@ -357,6 +428,10 @@ impl WindowState {
             self.load_downloads(generation, cx);
             return;
         }
+        if let Route::Static(section @ (Section::Lists | Section::Stats | Section::Moments | Section::Clips)) = route {
+            self.load_personal(section, generation, cx);
+            return;
+        }
         if matches!(route, Route::Static(_)) {
             self.content = Content::Static;
             cx.notify();
@@ -366,6 +441,9 @@ impl WindowState {
         cx.notify();
 
         let (slots, latest, api) = (self.slots.clone(), self.latest.clone(), self.api.clone());
+        let playback_api = self.account.read(cx).api().cloned();
+        let preferred_quality = self.playback.quality;
+        let media = self.media.clone();
         let task = self.runtime.spawn(async move {
             let _permit = slots.acquire().await.map_err(|_| AppError::Cancelled)?;
             if latest.load(Ordering::Relaxed) != generation {
@@ -380,6 +458,10 @@ impl WindowState {
                 Route::Catalog(request) => catalog::load_catalog(&api, &request).await.map(Content::Feed),
                 Route::Details(summary) => catalog::title(&api, &summary).await
                     .map(|title| Content::Title(Box::new(title))),
+                Route::Watch { title, episode_id, start } => watch_page::WatchPage::load(&api, playback_api.as_ref(), &media, *title, episode_id, start, preferred_quality)
+                    .await.map(|page| Content::Watch(Box::new(page))),
+                Route::Offline { id, request } => watch_page::WatchPage::offline(&media, &id, *request)
+                    .await.map(|page| Content::Watch(Box::new(page))),
                 Route::Static(_) => Ok(Content::Static),
             }
         });
@@ -393,8 +475,18 @@ impl WindowState {
                     Ok(Ok(Content::Feed(page))) => {
                         state.history.remember_catalog_seed(page.seed.as_deref());
                         state.home_slide = 0;
-                        state.schedule_posters(&page.items, generation, cx);
+                        state.schedule_posters(&page.items, None, generation, cx);
                         Content::Feed(page)
+                    }
+                    Ok(Ok(Content::Title(mut title))) => {
+                        if let Ok(episodes) = &mut title.episodes {
+                            title_page::sort_episodes(episodes);
+                            state.load_episode_thumbs(episodes.iter().map(|episode| episode.id), cx);
+                        }
+                        state.schedule_posters(std::slice::from_ref(&title.detail.base),
+                            title.detail.background.as_ref().map(|background| background.url.as_str()),
+                            generation, cx);
+                        Content::Title(title)
                     }
                     Ok(Ok(content)) => content,
                     Ok(Err(error)) => Content::Error(match error.kind() {
@@ -405,6 +497,16 @@ impl WindowState {
                     }),
                     Err(_) => Content::Error("Не удалось завершить загрузку."),
                 };
+                if matches!(state.content, Content::Watch(_)) {
+                    if let Content::Watch(page) = &state.content {
+                        let ids = page.episode_ids();
+                        state.load_episode_thumbs(ids.into_iter(), cx);
+                    }
+                    state.choose_source(0, cx);
+                }
+                if state.history.current().active() == Some(Section::Latest) {
+                    state.load_home_slide_details(cx);
+                }
                 cx.notify();
             });
         }).detach();
@@ -470,6 +572,21 @@ impl WindowState {
 
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        #[cfg(windows)]
+        if key.key == "escape" && self.dismiss_player_menu(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "escape" && self.quick_themes {
+            self.toggle_theme_picker(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "escape" && window.is_fullscreen() && matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. }) {
+            window.toggle_fullscreen();
+            cx.stop_propagation();
+            return;
+        }
         if key.key == "tab" && !key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform {
             if key.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
             cx.stop_propagation();
@@ -484,6 +601,12 @@ impl WindowState {
             return;
         } else if key.modifiers.alt && matches!(key.key.as_str(), "left" | "right") {
             self.history_go(key.key == "right", window, cx);
+        } else if cfg!(windows) && !key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform {
+            #[cfg(windows)]
+            if self.video_key(&key.key, window) {
+                cx.stop_propagation();
+            }
+            return;
         } else {
             return;
         }
@@ -493,7 +616,9 @@ impl WindowState {
 
 impl Render for WindowState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ease_page_scroll(window);
         let p = self.palette();
+        let fullscreen = window.is_fullscreen() && matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. });
         let page = self.page(window, cx);
         let page = if !self.reduce_motion && window.is_window_active() && !matches!(self.content, Content::Loading) {
             page.with_animation(("page-arrival", self.generation as usize),
@@ -507,10 +632,11 @@ impl Render for WindowState {
             .font_family(crate::native_fonts::family(cx))
             .track_focus(&self.page_focus)
             .on_key_down(cx.listener(Self::keyboard))
-            .child(self.titlebar(window, cx))
+            .when(!fullscreen, |root| root.child(self.titlebar(window, cx)))
             .child(div().flex().flex_1().min_h_0()
-                .child(self.rail(cx))
+                .when(!fullscreen, |root| root.child(self.rail(cx)))
                 .child(page))
+            .when(self.quick_themes, |root| root.child(self.quick_theme_picker(window, cx)))
             .when_some(self.title_menu_overlay(window, cx), |d, menu| d.child(menu))
     }
 }

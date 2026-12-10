@@ -32,7 +32,7 @@ impl gpui::Render for Hint {
     }
 }
 
-fn tooltip(label: &'static str, palette: Palette) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+pub(super) fn tooltip(label: &'static str, palette: Palette) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     move |_, cx| cx.new(|_| Hint(label, palette)).into()
 }
 
@@ -123,7 +123,7 @@ fn search_width(viewport: f32, controls: bool) -> f32 {
 impl WindowState {
     pub(super) fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         #[cfg(windows)]
-        windows_caption::begin_frame(window, self.title_menu.is_none() && !window.is_fullscreen());
+        windows_caption::begin_frame(window, self.title_menu.is_none() && !self.quick_themes && !window.is_fullscreen());
         let p = self.palette();
         let search_focused = self.search_focus.is_focused(window);
         let maximized = window.is_maximized();
@@ -183,9 +183,10 @@ impl WindowState {
                 .child(div().size(px(14.0)).rounded_full().bg(linear_gradient(120.0,
                     linear_color_stop(rgb(p.accent), 0.0),
                     linear_color_stop(rgb(p.accent_end), 1.0))))
-                .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Appearance, w, cx))))
-            .child(text_button("title-account", "Аккаунт", p).h(px(27.0)).gap_1().px_2().flex_none()
-                .child(icon("account", p.muted, 15.0))
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_theme_picker(w, cx))))
+            .child(text_button("title-account", "", p).h(px(27.0)).gap_1().px_2().flex_none()
+                .child(div().max_w(px(95.0)).truncate().child(self.account.read(cx).username().unwrap_or("Аккаунт").to_owned()))
+                .child(icon(if self.account.read(cx).api().is_some() { "user-round" } else { "account" }, p.muted, 15.0))
                 .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))
             .when(controls, |b| {
                 b.child(div().ml_2().h_full().flex().flex_none().items_center()
@@ -212,10 +213,9 @@ impl WindowState {
         let p = self.palette();
         let active = self.history.current().active() == Some(section);
         div().id(glyph).tab_stop(true).size(px(40.0)).flex_none().relative()
-            .flex().items_center().justify_center().rounded(px(10.0)).border_1()
-            .border_color(rgb(if active { p.border } else { p.background }))
+            .flex().items_center().justify_center().rounded(px(10.0))
             .when(active, |b| b.bg(rgb(p.panel)))
-            .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.border_color(rgb(p.accent)))
+            .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.bg(rgb(p.hover))).active(|s| s.bg(rgb(p.control)))
             .cursor_pointer().tooltip(tooltip(section.label(), p))
             .child(icon(glyph, if active { p.accent } else { p.dim }, 19.0))
             .when(active, |b| b.child(div().absolute().top(px(10.0)).left(px(-10.0))

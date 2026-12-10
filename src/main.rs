@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use anilib_native::{catalog, net::ApiConfig};
-use gpui::{App, AppContext as _, Application};
+use gpui::{App, Application};
 
 mod native_fonts;
 mod signin;
@@ -26,6 +26,8 @@ pub(crate) fn public_cache_dir() -> Option<PathBuf> {
 
 /// Launch the native shell with one bounded background runtime.
 fn main() {
+    #[cfg(windows)]
+    configure_windows_renderer();
     let setup = (|| -> Result<_, Box<dyn std::error::Error>> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -37,10 +39,17 @@ fn main() {
     match setup {
         Ok((runtime, api)) => Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
             native_fonts::register(cx);
-            ui::open(cx, runtime, api, Some(|cx, api, runtime| {
-                cx.new(|_| signin::SignIn::new(api.clone(), runtime.clone())).into()
-            }));
+            ui::open(cx, runtime, api);
         }),
         Err(error) => eprintln!("Could not initialize AniLib: {error}"),
     }
+}
+
+#[cfg(windows)]
+fn configure_windows_renderer() {
+    // GPUI 0.2.2 installs a topmost DirectComposition tree over child HWNDs.
+    // An HWND-backed DXGI swap chain still renders GPUI on Direct3D and lets
+    // the Media Foundation child present its frames above the page.
+    // SAFETY: Called at process startup before Tokio or GPUI creates threads.
+    unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
 }

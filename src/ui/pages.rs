@@ -18,6 +18,28 @@ fn heading(title: &'static str, subtitle: &'static str, p: Palette) -> Div {
         .child(div().text_sm().text_color(rgb(p.muted)).child(subtitle))
 }
 
+fn preference_switch(
+    id: &'static str, enabled: bool, p: Palette, cx: &Context<WindowState>,
+    change: impl Fn(&mut WindowState) + Copy + 'static,
+) -> AnyElement {
+    let update = move |s: &mut WindowState, cx: &mut Context<WindowState>| {
+        change(s);
+        s.save_preferences(cx);
+    };
+    div().id(id).tab_stop(true).cursor_pointer().w(px(42.0)).h(px(24.0)).rounded_full()
+        .flex().items_center().px_1().bg(rgb(if enabled { p.accent } else { p.control }))
+        .when(enabled, |track| track.justify_end())
+        .hover(|track| track.opacity(0.86)).active(|track| track.opacity(0.72))
+        .child(div().size(px(16.0)).rounded_full().bg(rgb(if enabled { p.background } else { p.muted })))
+        .on_click(cx.listener(move |s, _, _, cx| update(s, cx)))
+        .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, _, cx| {
+            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                update(s, cx);
+            }
+        })).into_any_element()
+}
+
 fn panel(_p: Palette) -> Div {
     div().flex().flex_col().gap_3().rounded(px(14.0)).p_4()
         .bg(gpui::rgba(0xffffff09)).border_1().border_color(gpui::rgba(0xffffff14))
@@ -58,6 +80,91 @@ fn grid_tracks_leave_room_for_gaps_and_fit_a_small_window() {
 }
 
 impl WindowState {
+    fn page_wheel(&mut self, event: &gpui::ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let gpui::ScrollDelta::Lines(lines) = event.delta else { self.wheel_target = None; return; };
+        if self.reduce_motion || !self.playback.smooth_scroll || lines.y == 0.0 { self.wheel_target = None; return; }
+        let extent: f32 = self.page_scroll.max_offset().height.into();
+        if extent <= 0.0 { return; }
+        let current: f32 = self.page_scroll.offset().y.into();
+        let start = self.wheel_target.unwrap_or(current);
+        self.wheel_target = Some((start + lines.y * 38.0).clamp(-extent, 0.0));
+        self.wheel_frame = std::time::Instant::now();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn ease_page_scroll(&mut self, window: &Window) {
+        let Some(target) = self.wheel_target else { return; };
+        let offset = self.page_scroll.offset();
+        let position: f32 = offset.y.into();
+        let total: f32 = self.page_scroll.max_offset().height.into();
+        let target = target.clamp(-total, 0.0);
+        let now = std::time::Instant::now();
+        let elapsed = now.saturating_duration_since(self.wheel_frame).as_secs_f32();
+        self.wheel_frame = now;
+        if self.reduce_motion || (target - position).abs() < 0.7 {
+            self.page_scroll.set_offset(gpui::point(offset.x, px(target)));
+            self.wheel_target = None;
+        } else {
+            let ease = 1.0 - (-elapsed * 23.0).exp();
+            self.page_scroll.set_offset(gpui::point(offset.x, px(position + (target - position) * ease)));
+            window.request_animation_frame();
+        }
+    }
+
+    pub(super) fn start_home_carousel(&self, window: &Window, cx: &Context<Self>) {
+        use std::time::Duration;
+        let clock = cx.background_executor().clone();
+        cx.spawn_in(window, async move |weak, cx| loop {
+            clock.timer(Duration::from_secs(2)).await;
+            if weak.update_in(cx, |state, window, cx| {
+                if state.reduce_motion || !state.playback.home_carousel || state.home_hovered || state.quick_themes || state.title_menu.is_some()
+                    || !window.is_window_active() || state.home_changed_at.elapsed() < Duration::from_secs(7)
+                    || !matches!(state.history.current(), Route::Feed { section: Section::Latest, page: 1, .. })
+                { return; }
+                if let Content::Feed(page) = &state.content {
+                    let count = page.items.len().min(7);
+                    if count > 1 {
+                        state.select_home_slide((state.home_slide + 1) % count, cx);
+                    }
+                }
+            }).is_err() { break; }
+        }).detach();
+    }
+
+    fn select_home_slide(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.home_slide = index;
+        self.home_changed_at = std::time::Instant::now();
+        self.load_home_slide_details(cx);
+        cx.notify();
+    }
+
+    pub(super) fn load_home_slide_details(&mut self, cx: &mut Context<Self>) {
+        let Content::Feed(feed) = &self.content else { return; };
+        let Some(item) = feed.items.get(self.home_slide) else { return; };
+        let id = item.id;
+        if id <= 0 || self.home_details.contains_key(&id) { return; }
+        if self.home_details.len() >= 48 { self.home_details.clear(); }
+        let slug = if item.slug_url.is_empty() { id.to_string() } else { item.slug_url.clone() };
+        self.home_details.insert(id, None);
+        let api = self.api.clone();
+        let task = self.runtime.spawn(async move {
+            let details = api.title(&slug).await?;
+            let genres = details.genres.iter().take(3).map(|genre| genre.name.as_str()).collect::<Vec<_>>().join(" · ");
+            Ok::<_, anilib_native::error::AppError>((genres, super::discussion::plain_text(&details.description)))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |s, cx| {
+                if let Ok(Ok(details)) = result { s.home_details.insert(id, Some(details)); }
+                else { s.home_details.remove(&id); }
+                if matches!(&s.content, Content::Feed(feed) if feed.items.get(s.home_slide).is_some_and(|item| item.id == id)) {
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     pub(super) fn page(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         // Refresh keeps the downloads scroll container and keyboard focus mounted.
         let scroll_id = match self.history.current() {
@@ -69,14 +176,26 @@ impl WindowState {
         if matches!(self.history.current(), Route::Static(Section::Settings)) {
             return self.settings(window, cx);
         }
+        if matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. }) {
+            return div().id(id).h_full().min_h_0().min_w_0().flex_1()
+                .track_scroll(&self.page_scroll)
+                .when(window.is_fullscreen(), |view| view.overflow_hidden())
+                .when(!window.is_fullscreen(), |view| view.overflow_y_scroll().pt(px(18.0)).pr(px(24.0)).pl(px(8.0)).pb_5())
+                .child(div().on_scroll_wheel(cx.listener(Self::page_wheel)).child(self.watch_page(window, cx)));
+        }
         div().id(id).h_full().min_h_0().min_w_0().flex_1().overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
             .pt(px(18.0)).pr(px(24.0)).pb(px(48.0)).pl(px(8.0))
-            .child(div().mx_auto().w_full().max_w(px(1640.0)).child(match self.history.current() {
+            .child(div().mx_auto().w_full()
+                .when(self.history.current().active() != Some(Section::Latest), |view| view.max_w(px(1640.0)))
+                .on_scroll_wheel(cx.listener(Self::page_wheel))
+                .child(match self.history.current() {
                 Route::Static(Section::Settings) => unreachable!(),
                 Route::Static(Section::Downloads) => self.downloads_page(cx),
                 Route::Static(Section::Account) => self.render_account(cx),
-                Route::Static(section) => self.unavailable(*section),
+                Route::Static(section) => self.personal_page(*section, cx),
                 Route::Details(_) => self.title_page(window, cx),
+                Route::Watch { .. } | Route::Offline { .. } => unreachable!(),
                 Route::Catalog(request) => self.catalog_page(request, window, cx),
                 Route::Feed { section, page, query } => self.feed(*section, *page, query, window, cx),
             }))
@@ -85,25 +204,8 @@ impl WindowState {
     pub(crate) fn render_account(&self, _: &Context<Self>) -> AnyElement {
         let p = self.palette();
         let page = div().w_full().min_h(px(500.0)).flex().items_center().justify_center();
-        if let Some(account) = &self.account {
-            page.child(div().w_full().max_w(px(440.0)).child(account.clone())).into_any_element()
-        } else {
-            page.child(div().max_w(px(440.0)).child(message("Аккаунт",
-                "В этой сборке провайдер входа ещё не подключён.", p))).into_any_element()
-        }
-    }
-
-    fn unavailable(&self, section: Section) -> AnyElement {
-        let p = self.palette();
-        let description = match section {
-            Section::Lists => "Экран списков и закладок ещё не перенесён.",
-            Section::Stats => "Экран статистики просмотра ещё не перенесён.",
-            Section::Moments => "Работа с сохранёнными моментами пока не подключена к GPUI.",
-            Section::Clips => "Редактор и каталог клипов пока не подключены к GPUI.",
-            _ => "Этот раздел пока не перенесён.",
-        };
-        div().child(heading(section.label(), "Экспериментальная сборка GPUI", p))
-            .child(message("В разработке", description, p)).into_any_element()
+        page.text_color(rgb(p.text))
+            .child(div().w_full().max_w(px(440.0)).child(self.account.clone())).into_any_element()
     }
 
     fn theme_card(&self, theme: &'static Theme, width: f32, cx: &Context<Self>) -> Stateful<Div> {
@@ -155,6 +257,49 @@ impl WindowState {
                 .child(if empty { "Поиск темы (Киото, Неон, Норд…)".to_owned() } else { self.theme_search.clone() }))
             .on_click(cx.listener(|s, _, w, cx| { s.theme_search_focus.focus(w); cx.notify(); }))
             .on_key_down(cx.listener(Self::edit_theme_search))
+    }
+
+    pub(super) fn toggle_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_themes = !self.quick_themes;
+        if self.quick_themes {
+            self.theme_search.clear();
+            self.theme_search_focus.focus(window);
+        } else {
+            self.page_focus.focus(window);
+        }
+        #[cfg(windows)]
+        self.set_video_visibility(!self.quick_themes);
+        cx.notify();
+    }
+
+    pub(super) fn quick_theme_picker(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let p = self.palette();
+        let height = (f32::from(window.viewport_size().height) - 105.0).clamp(156.0, 510.0);
+        let filter = self.theme_search.trim().to_lowercase();
+        let themes = themes::all().iter().filter(|theme| theme.matches(&filter)).peekable();
+        let empty = themes.clone().next().is_none();
+        div().absolute().inset_0()
+            .child(div().absolute().inset_0().occlude()
+                .on_any_mouse_down(cx.listener(|s, _, w, cx| {
+                    s.toggle_theme_picker(w, cx);
+                    cx.stop_propagation();
+                })))
+            .child(div().id("quick-theme-popup").absolute().occlude().right(px(125.0)).top(px(45.0))
+                .w(px(370.0)).max_h(px(height)).p_3().rounded(px(12.0))
+                .bg(rgb(p.panel)).border_1().border_color(rgb(p.border))
+                .flex().flex_col().gap_2()
+                .child(div().flex().items_center().justify_between().flex_none()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Темы"))
+                    .child(text_button("quick-theme-settings", "Настройки", p)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.toggle_theme_picker(w, cx);
+                            s.open_settings(super::SettingsTab::Appearance, w, cx);
+                        }))))
+                .child(self.theme_search(window, cx).w_full().flex_none())
+                .child(div().id("quick-theme-grid").min_h_0().flex_1().overflow_y_scroll()
+                    .child(div().flex().flex_wrap().gap_2()
+                        .when(empty, |grid| grid.child("Темы не найдены"))
+                        .children(themes.map(|theme| self.theme_card(theme, 158.0, cx))))))
     }
 
     fn scroll_settings_to(&self, index: usize) {
@@ -253,6 +398,67 @@ impl WindowState {
                                     cx.stop_propagation();
                                     s.toggle_reduce_motion(cx);
                                 }
+                            })).into_any_element()))
+                        .child(row("Автопрокрутка новинок", "", preference_switch("auto-carousel",
+                            self.playback.home_carousel, p, cx, |s| s.playback.home_carousel = !s.playback.home_carousel)))
+                        .child(row("Плавная прокрутка", "Для колеса мыши.", preference_switch("smooth-scroll",
+                            self.playback.smooth_scroll, p, cx, |s| s.playback.smooth_scroll = !s.playback.smooth_scroll))),
+                    2 => card(glyph, (*name).into())
+                        .child(row("Запускать серию автоматически", "", preference_switch("video-autoplay",
+                            self.playback.autoplay, p, cx, |s| s.playback.autoplay = !s.playback.autoplay)))
+                        .child(row("Создавать превью серий", "Кадры сохраняются в кэше и используются при следующем открытии.",
+                            preference_switch("generate-previews", self.playback.generate_previews, p, cx,
+                                |s| s.playback.generate_previews = !s.playback.generate_previews)))
+                        .child(row("Качество видео", "Выбирается при открытии серии.",
+                            div().flex().gap_1().children([480, 720, 1080, 1440, 2160].map(|quality| {
+                                div().id(("playback-quality", quality as usize)).tab_stop(true).rounded_md()
+                                    .px_2().py_1().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover))).cursor_pointer()
+                                    .when(self.playback.quality == quality, |d| d.text_color(rgb(p.accent)))
+                                    .child(format!("{quality}p"))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.playback.quality = quality;
+                                        s.save_preferences(cx);
+                                    }))
+                            })).into_any_element()))
+                        .child(row("Следующая серия", "Переход после окончания воспроизведения.",
+                            text_button("playback-next", if self.playback.autoplay_next { "Автоматически" } else { "Вручную" }, p)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.playback.autoplay_next = !s.playback.autoplay_next;
+                                    s.save_preferences(cx);
+                                })).into_any_element()))
+                        .child(row("Перемотка стрелками", "",
+                            div().flex().gap_1().children([5, 10, 15, 30].map(|step| {
+                                div().id(("playback-step", step as usize)).tab_stop(true).rounded_md()
+                                    .px_2().py_1().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover))).cursor_pointer()
+                                    .when(self.playback.seek_step == step, |d| d.text_color(rgb(p.accent)))
+                                    .child(format!("{step} с"))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.playback.seek_step = step;
+                                        s.save_preferences(cx);
+                                    }))
+                            })).into_any_element())),
+                    6 => card(glyph, (*name).into())
+                        .child(row("Соединения для серии", "Параллельная загрузка фрагментов.",
+                            div().flex().gap_1().children([2, 4, 8, 12, 16].map(|connections| {
+                                div().id(("video-connections", connections as usize)).tab_stop(true).cursor_pointer()
+                                    .px_3().py_1().rounded_md().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover)))
+                                    .when(self.playback.stream_connections == connections, |d| d.text_color(rgb(p.accent)))
+                                    .child(connections.to_string())
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.playback.stream_connections = connections;
+                                        s.save_preferences(cx);
+                                    }))
+                            })).into_any_element()))
+                        .child(row("Лимит видеокэша", "Скачанные серии хранятся отдельно.",
+                            div().flex().gap_1().children([2, 5, 10, 25, 50].map(|limit| {
+                                div().id(("video-cache", limit as usize)).tab_stop(true).cursor_pointer()
+                                    .px_3().py_1().rounded_md().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover)))
+                                    .when(self.playback.video_cache_gb == limit, |d| d.text_color(rgb(p.accent)))
+                                    .child(format!("{limit} ГБ"))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.playback.video_cache_gb = limit;
+                                        s.save_preferences(cx);
+                                    }))
                             })).into_any_element())),
                     8 => card(glyph, (*name).into())
                         .children([
@@ -285,7 +491,7 @@ impl WindowState {
     }
 
     /// The Tauri home structure: art behind a shaded banner, portrait cover and slide controls.
-    fn latest_feature(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn latest_feature(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette();
         let compact = f32::from(window.viewport_size().width) < 760.0;
         let viewport = f32::from(window.viewport_size().width);
@@ -293,7 +499,7 @@ impl WindowState {
         let inset = (viewport * 0.03).clamp(24.0, 56.0);
         let portrait = (viewport * 0.13).clamp(150.0, 250.0);
         let gap = (viewport * 0.024).clamp(20.0, 44.0);
-        let frame = div().relative().w_full().h(px(height)).rounded(px(20.0))
+        let frame = div().id("home-feature").relative().w_full().h(px(height)).rounded(px(20.0))
             .overflow_hidden().border_1().border_color(rgb(p.border)).bg(rgb(p.panel));
         let Content::Feed(page) = &self.content else { return frame; };
         let count = page.items.len().min(7);
@@ -301,8 +507,8 @@ impl WindowState {
         let index = self.home_slide % count;
         let current = &page.items[index];
         let title = std::rc::Rc::new(current.clone());
-        let art = super::posters::url(current).and_then(|key| self.posters.images.get(key).cloned());
-        let art_layer = super::posters::url(current).and_then(|key| self.posters.soft_heroes.get(key)).map(|art| {
+        let art = super::posters::catalog_url(current).and_then(|key| self.posters.images.get(key).cloned());
+        let art_layer = super::posters::catalog_url(current).and_then(|key| self.posters.soft_heroes.get(key)).map(|art| {
             let backdrop = gpui::img(art.clone()).absolute().size_full().rounded(px(20.0)).object_fit(gpui::ObjectFit::Fill);
             if !self.reduce_motion && window.is_window_active() {
                 backdrop.with_animation(("hero-art", index),
@@ -310,20 +516,22 @@ impl WindowState {
                     |art, progress| art.opacity(progress)).into_any_element()
             } else { backdrop.into_any_element() }
         });
-        let badge = current.metadata.as_ref().and_then(|m| m.latest_items.as_ref())
-            .and_then(|latest| latest.items.last()).filter(|episode| !episode.number.is_empty())
-            .map(|episode| format!("Серия {}", episode.number));
-        let arrow = |id: &'static str, label: &'static str, ahead: bool| {
-            text_button(id, label, p).w(px(34.0)).h(px(36.0)).px_0()
+        let episode = current.metadata.as_ref().and_then(|m| m.latest_items.as_ref())
+            .and_then(|latest| latest.items.last()).filter(|episode| episode.id > 0 && !episode.number.is_empty());
+        let badge = episode.map(|episode| format!("Серия {}", episode.number));
+        let arrow = |id: &'static str, glyph: &'static str, ahead: bool| {
+            div().id(id).tab_stop(true).cursor_pointer().size(px(42.0)).flex().items_center().justify_center()
+                .rounded_full().bg(gpui::rgba(0x101015cc)).border_1().border_color(gpui::rgba(0xffffff25))
+                .hover(|button| button.bg(gpui::rgba(0x3c3a49ee))).active(|button| button.opacity(0.75))
+                .tooltip(super::chrome::tooltip(if ahead { "Далее" } else { "Назад" }, p))
+                .child(icon(glyph, 0xffffff, 20.0))
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.home_slide = if ahead { (index + 1) % count } else { (index + count - 1) % count };
-                    cx.notify();
+                    s.select_home_slide(if ahead { (index + 1) % count } else { (index + count - 1) % count }, cx);
                 }))
                 .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, _, cx| {
                     if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
                         cx.stop_propagation();
-                        s.home_slide = if ahead { (index + 1) % count } else { (index + count - 1) % count };
-                        cx.notify();
+                        s.select_home_slide(if ahead { (index + 1) % count } else { (index + count - 1) % count }, cx);
                     }
                 }))
         };
@@ -334,31 +542,56 @@ impl WindowState {
                 .when_some(badge, |d, badge| d.child(poster_badge(badge))))
             .child(div().text_size(px((viewport * 0.028).clamp(26.0, 54.0))).text_color(rgb(0xffffff))
                 .font_weight(gpui::FontWeight::BOLD).child(catalog::localized(current).to_owned()))
-            .child(div().flex().child(card_activation(
+            .when_some(self.home_details.get(&current.id).and_then(Option::as_ref), |info, (genres, description)| {
+                info.when(!genres.is_empty(), |info| info.child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(genres.clone())))
+                    .when(!description.is_empty(), |info| info.child(div().text_size(px(15.0)).line_height(px(23.0))
+                        .line_clamp(if compact { 2 } else { 3 }).text_color(rgb(p.muted)).child(description.clone())))
+            })
+            .child(div().flex().gap_2().when_some(episode, |actions, episode| {
+                let id = episode.id;
+                let title = current.clone();
+                actions.child(div().id("latest-episode-watch").tab_stop(true).cursor_pointer()
+                    .px_3().h(px(34.0)).flex().items_center().gap_2().rounded_md()
+                    .bg(rgb(p.text)).text_color(rgb(p.background)).hover(|d| d.bg(rgb(p.accent)))
+                    .child(icon("play-filled", p.background, 15.0)).child(format!("Серия {}", episode.number))
+                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(
+                        Route::Watch { title: Box::new(title.clone()), episode_id: id, start: None }, w, cx))))
+            }).child(card_activation(
                 text_button("latest-feature", "Подробнее", p).gap_2().child(icon("info", p.text, 15.0)),
                 title.clone(), false, cx,
             )));
-        right_click(frame, title, false, cx).when_some(art_layer, |d, picture| d.child(picture))
+        let foreground = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).flex().items_center().gap(px(gap))
+            .when(!compact, |d| d.child(div().w(px(portrait)).h(px(portrait * 1.5)).flex_none().rounded(px(14.0))
+                .overflow_hidden().bg(rgb(p.control)).border_1().border_color(rgb(p.border))
+                .when_some(art, |d, image| d.child(gpui::img(image).size_full().rounded(px(14.0)).object_fit(gpui::ObjectFit::Fill)))))
+            .child(info);
+        let foreground = if self.reduce_motion {
+            foreground.into_any_element()
+        } else {
+            foreground.with_animation(("hero-foreground", index),
+                Animation::new(std::time::Duration::from_millis(420)).with_easing(gpui::ease_in_out),
+                |view, amount| view.opacity(0.2 + amount * 0.8)).into_any_element()
+        };
+        right_click(frame, title, false, cx).on_hover(cx.listener(|state, hovered: &bool, _, _| {
+            state.home_hovered = *hovered;
+            if !hovered { state.home_changed_at = std::time::Instant::now(); }
+        })).when_some(art_layer, |d, picture| d.child(picture))
             .child(div().absolute().size_full().bg(linear_gradient(90.0,
                 linear_color_stop(gpui::rgba(0x100e15fa), 0.0),
                 linear_color_stop(gpui::rgba(0x100e154a), 1.0))))
-            .child(div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).flex().items_center().gap(px(gap))
-                .when(!compact, |d| d.child(div().w(px(portrait)).h(px(portrait * 1.5)).flex_none().rounded(px(14.0))
-                    .overflow_hidden().bg(rgb(p.control)).border_1().border_color(rgb(p.border))
-                    .when_some(art, |d, image| d.child(gpui::img(image).size_full().rounded(px(14.0)).object_fit(gpui::ObjectFit::Fill)))))
-                .child(info))
+            .child(foreground)
             .when(count > 1, |d| d
-                .child(div().absolute().top(px(height / 2.0 - 18.0)).left(px(10.0)).child(arrow("hero-before", "‹", false)))
-                .child(div().absolute().top(px(height / 2.0 - 18.0)).right(px(10.0)).child(arrow("hero-after", "›", true)))
+                .child(div().absolute().top(px(height / 2.0 - 21.0)).left(px(10.0)).child(arrow("hero-before", "chevron-left", false)))
+                .child(div().absolute().top(px(height / 2.0 - 21.0)).right(px(10.0)).child(arrow("hero-after", "chevron-right", true)))
                 .child(div().absolute().bottom(px(12.0)).w_full().flex().items_center().justify_center().gap_1()
                     .children((0..count).map(|dot| div().id(("hero-dot", dot)).w(px(24.0)).h(px(20.0))
                         .tab_stop(true).cursor_pointer().flex().items_center().justify_center()
                         .child(div().w(px(if dot == index { 20.0 } else { 8.0 })).h(px(5.0)).rounded_full()
                             .bg(rgb(if dot == index { p.accent } else { p.muted })))
-                        .on_click(cx.listener(move |s, _, _, cx| { s.home_slide = dot; cx.notify(); }))
+                        .on_click(cx.listener(move |s, _, _, cx| s.select_home_slide(dot, cx)))
                         .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, _, cx| {
                             if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation(); s.home_slide = dot; cx.notify();
+                                cx.stop_propagation(); s.select_home_slide(dot, cx);
                             }
                         })))) ))
     }
@@ -367,7 +600,7 @@ impl WindowState {
     fn episode_feed(&self, data: &anilib_native::api::models::Page<anilib_native::api::models::AnimeSummary>,
         window: &Window, cx: &Context<Self>) -> Div {
         let p = self.palette();
-        let available = (f32::from(window.viewport_size().width) - 90.0).clamp(176.0, 1640.0);
+        let available = (f32::from(window.viewport_size().width) - 90.0).max(176.0);
         let columns = ((available + 10.0) / 370.0).floor().max(1.0);
         let width = ((available + 10.0) / columns - 10.0).floor();
         let mut groups: Vec<(&str, Vec<(usize, &anilib_native::api::models::AnimeSummary)>)> = Vec::new();
@@ -385,7 +618,7 @@ impl WindowState {
             div().flex().flex_col().gap_2()
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_sm().text_color(rgb(p.muted)).child(day.to_owned()))
                 .child(div().flex().flex_wrap().gap(px(10.0)).children(rows.into_iter().map(|(i, item)| {
-                    let art = super::posters::url(item).and_then(|key| self.posters.images.get(key).cloned());
+                    let art = super::posters::catalog_url(item).and_then(|key| self.posters.images.get(key).cloned());
                     let episodes = self.home_filter.numbers(item);
                     let start = episodes.len().saturating_sub(6);
                     let card = div().id(("episode-feed-item", i)).tab_stop(true).w(px(width)).flex_none()
@@ -505,7 +738,9 @@ impl WindowState {
             _ => self.message_for_content(cx),
         };
 
-        div().child(header).child(body).into_any_element()
+        div().child(header)
+            .when(section == Section::Latest, |page| page.child(self.continue_watching(cx)))
+            .child(body).into_any_element()
     }
 
     pub(super) fn message_for_content(&self, cx: &Context<Self>) -> Div {

@@ -1,15 +1,14 @@
 //! A native, non-interactive wallpaper layer. No browser or continuously rebuilt page tree.
 
-use std::time::{Duration, Instant};
+use std::{sync::Arc, time::{Duration, Instant}};
 
 use gpui::{
-    AnyView, Context, Entity, PathBuilder, Render, Subscription, Task, Window, canvas, div, fill,
+    AnyView, Context, Entity, PathBuilder, Render, RenderImage, Subscription, Window, canvas, div, fill, img,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgba, rgb, size, Bounds, Pixels,
 };
 
 use super::{WindowState, themes::Theme};
 
-const FRAME: Duration = Duration::from_millis(25);
 const MAX_STEP: Duration = Duration::from_millis(80);
 const FADE: Duration = Duration::from_millis(240);
 
@@ -53,14 +52,14 @@ impl Clock {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Fade {
     from: PaintStyle,
     elapsed: Duration,
+    halos: [Arc<RenderImage>; 3],
 }
 
 impl Fade {
-    fn factor(self) -> f32 {
+    fn factor(&self) -> f32 {
         ease((self.elapsed.as_secs_f32() / FADE.as_secs_f32()).clamp(0.0, 1.0))
     }
 }
@@ -69,9 +68,9 @@ pub(super) struct AmbientLayer {
     style: PaintStyle,
     clock: Clock,
     fade: Option<Fade>,
+    halos: [Arc<RenderImage>; 3],
     enabled: bool,
     active: bool,
-    driver: Option<Task<()>>,
     _activation: Subscription,
 }
 
@@ -79,13 +78,15 @@ impl AmbientLayer {
     pub fn new(theme: &Theme, reduced: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let activation = cx.observe_window_activation(window, |layer, window, cx| {
             layer.active = window.is_window_active();
-            layer.sync_driver(cx);
+            layer.sync_clock();
+            cx.notify();
         });
         let mut layer = Self {
             style: theme.into(), clock: Clock::default(), fade: None, enabled: !reduced,
-            active: window.is_window_active(), driver: None, _activation: activation,
+            halos: halo_textures(theme.ambient),
+            active: window.is_window_active(), _activation: activation,
         };
-        layer.sync_driver(cx);
+        layer.sync_clock();
         layer
     }
 
@@ -95,11 +96,13 @@ impl AmbientLayer {
         let changed = self.style.background != next.background
             || self.style.chrome != next.chrome || self.style.tint != next.tint
             || self.style.wave_colors != next.wave_colors || self.style.kind != next.kind;
+        let previous_halos = self.halos.clone();
+        if self.style.tint != next.tint { self.halos = halo_textures(next.tint); }
         self.enabled = !reduced;
         self.style = next;
         if reduced || !self.active { self.fade = None; }
-        else if changed { self.fade = Some(Fade { from: previous, elapsed: Duration::ZERO }); }
-        self.sync_driver(cx);
+        else if changed { self.fade = Some(Fade { from: previous, elapsed: Duration::ZERO, halos: previous_halos }); }
+        self.sync_clock();
         cx.notify();
     }
 
@@ -107,43 +110,25 @@ impl AmbientLayer {
         should_run(self.enabled, self.active, self.style.kind, self.fade.is_some())
     }
 
-    fn sync_driver(&mut self, cx: &mut Context<Self>) {
+    fn sync_clock(&mut self) {
         if !self.should_animate() {
-            self.driver.take();
             self.clock.pause();
-            return;
+        } else if self.clock.previous.is_none() {
+            self.clock.resume(Instant::now());
         }
-        if self.driver.is_some() { return; }
-        self.clock.resume(Instant::now());
-        let executor = cx.background_executor().clone();
-        self.driver = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                // One scheduled timer per frame, never queue catch-up frames after a stall.
-                executor.timer(FRAME).await;
-                let keep = weak.update(cx, |layer, cx| layer.tick(cx)).unwrap_or(false);
-                if !keep { break; }
-            }
-        }));
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn tick(&mut self) {
         let elapsed = self.clock.tick(Instant::now());
         if let Some(fade) = &mut self.fade {
             fade.elapsed += elapsed;
             if fade.elapsed >= FADE { self.fade = None; }
         }
-        cx.notify();
-        let keep = self.should_animate();
-        if !keep {
-            self.clock.pause();
-            // Release this driver handle without cancelling the future while it is being polled.
-            if let Some(driver) = self.driver.take() { driver.detach(); }
-        }
-        keep
+        self.sync_clock();
     }
 
     fn render_style(&self) -> PaintStyle {
-        let Some(fade) = self.fade else { return self.style; };
+        let Some(fade) = &self.fade else { return self.style; };
         let t = fade.factor();
         PaintStyle {
             background: mix(fade.from.background, self.style.background, t),
@@ -157,12 +142,33 @@ impl AmbientLayer {
 }
 
 impl Render for AmbientLayer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.tick();
+        if self.should_animate() { window.request_animation_frame(); }
         let style = self.render_style();
-        let strength = if self.enabled { self.fade.map(Fade::factor).unwrap_or(1.0) } else { 0.0 };
+        let fade_factor = self.fade.as_ref().map(Fade::factor).unwrap_or(1.0);
+        let strength = if self.enabled { fade_factor } else { 0.0 };
         let t = self.clock.elapsed.as_secs_f32();
-        canvas(|_, _, _| (), move |bounds, (), window, _| paint(bounds, style, t, strength, window))
-            .size_full()
+        let viewport = window.viewport_size();
+        let positions = halo_positions(viewport.width.into(), viewport.height.into(), t);
+        let glows = |images: &[Arc<RenderImage>; 3], opacity| {
+            div().absolute().inset_0().opacity(opacity).children(
+                positions.into_iter().zip(images).map(|((x, y, r), image)| {
+                    // Keep the last texel outside the clip. At large scales the
+                    // Windows sprite sampler can interpolate into a neighboring tile.
+                    let inset = (2.0 * r / 128.0).max(1.0);
+                    div().absolute().left(px(x - r + inset)).top(px(y - r + inset))
+                        .size(px(2.0 * (r - inset).max(0.0))).overflow_hidden()
+                        .child(img(image.clone()).absolute().left(px(-inset)).top(px(-inset))
+                            .size(px(2.0 * r)).object_fit(gpui::ObjectFit::Fill))
+                })
+            )
+        };
+        div().relative().size_full().bg(rgb(style.background))
+            .when_some(self.fade.as_ref(), |scene, fade| scene.child(glows(&fade.halos, 1.0 - fade_factor)))
+            .child(glows(&self.halos, fade_factor))
+            .child(canvas(|_, _, _| (), move |bounds, (), window, _| paint(bounds, style, t, strength, window))
+                .absolute().inset_0())
     }
 }
 
@@ -174,16 +180,11 @@ pub(super) struct Scene {
 
 impl Render for Scene {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let shell = AnyView::from(self.shell.clone());
-        // GPUI 0.2.2 replays standard hitboxes, but not window_control_hitboxes
-        // when reusing a cached view. Keep the Windows caption present every frame.
-        let shell = if cfg!(target_os = "windows") {
-            shell
-        } else {
-            shell.cached(div().size_full().style().clone())
-        };
+        // Windows caption bounds live with the HWND and survive cached draws.
+        let shell = AnyView::from(self.shell.clone()).cached(div().size_full().style().clone());
         div().relative().size_full()
-            .child(div().absolute().top_0().left_0().size_full().overflow_hidden().child(self.background.clone()))
+            .child(div().absolute().top_0().left_0().size_full().overflow_hidden()
+                .child(AnyView::from(self.background.clone()).cached(div().size_full().style().clone())))
             .child(div().relative().size_full().child(shell))
     }
 }
@@ -209,8 +210,6 @@ fn ink(color: u32, opacity: f32) -> gpui::Rgba {
 fn paint(bounds: Bounds<Pixels>, style: PaintStyle, seconds: f32, strength: f32, window: &mut Window) {
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if w < 1.0 || h < 1.0 { return; }
-    window.paint_quad(fill(bounds, rgb(style.background)));
-    paint_halos(bounds, style.tint, seconds, window);
     if strength <= 0.001 { return; }
 
     match style.kind {
@@ -220,34 +219,32 @@ fn paint(bounds: Bounds<Pixels>, style: PaintStyle, seconds: f32, strength: f32,
     }
 }
 
-/// Approximate the three CSS radial+Gaussian halos with bounded, softly stacked disks.
-fn paint_halos(bounds: Bounds<Pixels>, colors: [u32; 3], seconds: f32, window: &mut Window) {
-    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+/// Upload each theme's soft radial glows once and animate GPU sprites.
+fn halo_textures(colors: [u32; 3]) -> [Arc<RenderImage>; 3] {
+    std::array::from_fn(|index| {
+        const SIDE: u32 = 128;
+        let color = colors[index];
+        let strength = [0.152, 0.103, 0.076][index];
+        let pixels = image::RgbaImage::from_fn(SIDE, SIDE, |x, y| {
+            let center = (SIDE - 1) as f32 / 2.0;
+            let radius = ((x as f32 - center).hypot(y as f32 - center) / center).min(1.0);
+            let alpha = (1.0 - radius * radius) * strength;
+            image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, (alpha * 255.0).round() as u8])
+        });
+        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    })
+}
+
+fn halo_positions(w: f32, h: f32, seconds: f32) -> [(f32, f32, f32); 3] {
     let drift = |period: f32| ease(1.0 - ((seconds / period).rem_euclid(2.0) - 1.0).abs());
     let a = drift(34.0);
     let b = drift(41.0);
     let c = drift(47.0);
-    let glows = [
-        (w * (0.14 + 0.10 * a), -0.22 * w + 0.26 * w + 0.08 * h * a, w * (0.30 + 0.045 * a), 0.152),
-        (w * (0.91 - 0.12 * b), 0.04 * h + 0.23 * w + 0.14 * h * b, w * (0.28 - 0.028 * b), 0.103),
-        (w * (0.52 - 0.08 * c), h + 0.08 * w - 0.10 * h * c, w * (0.35 + 0.035 * c), 0.076),
-    ];
-    for ((cx, cy, radius, opacity), tint) in glows.into_iter().zip(colors) {
-        for layer in (1..=12).rev() {
-            let r = radius * (layer as f32 / 12.0).max(0.05);
-            let mut disk = PathBuilder::fill();
-            for k in 0..24 {
-                let theta = std::f32::consts::TAU * k as f32 / 24.0;
-                let p = bounds.origin + point(px(cx + theta.cos() * r), px(cy + theta.sin() * r));
-                if k == 0 { disk.move_to(p); } else { disk.line_to(p); }
-            }
-            disk.close();
-            if let Ok(path) = disk.build() {
-                let alpha = opacity * (layer as f32 / 12.0) / 6.5;
-                window.paint_path(path, ink(tint, alpha));
-            }
-        }
-    }
+    [
+        (w * (0.14 + 0.10 * a), 0.04 * w + 0.08 * h * a, w * (0.30 + 0.045 * a)),
+        (w * (0.91 - 0.12 * b), 0.04 * h + 0.23 * w + 0.14 * h * b, w * (0.28 - 0.028 * b)),
+        (w * (0.52 - 0.08 * c), h + 0.08 * w - 0.10 * h * c, w * (0.35 + 0.035 * c)),
+    ]
 }
 
 /// Tauri's fixed-size default silk schedule (src/lib/waves.ts), in logical pixels.
@@ -366,16 +363,16 @@ mod tests {
     #[test]
     fn clock_freezes_while_inactive_and_caps_resume_steps() {
         let start = Instant::now();
+        let frame = Duration::from_millis(16);
         let mut clock = Clock::default();
         assert_eq!(clock.tick(start), Duration::ZERO);
         clock.resume(start);
-        assert_eq!(clock.tick(start + FRAME), FRAME);
+        assert_eq!(clock.tick(start + frame), frame);
         clock.pause();
         assert_eq!(clock.tick(start + Duration::from_secs(10)), Duration::ZERO);
         clock.resume(start + Duration::from_secs(10));
         assert_eq!(clock.tick(start + Duration::from_secs(12)), MAX_STEP);
-        assert_eq!(clock.elapsed, FRAME + MAX_STEP);
-        assert_eq!(FRAME, Duration::from_millis(25));
+        assert_eq!(clock.elapsed, frame + MAX_STEP);
     }
 
     #[test]

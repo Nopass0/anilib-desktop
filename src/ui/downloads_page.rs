@@ -1,16 +1,16 @@
-//! A native read-only view of this application's local download index.
+//! Native download list with offline playback and cancellation.
 
 use std::path::PathBuf;
 
 use anilib_native::media::downloads::{DownloadRecord, DownloadStatus, read_index};
 use gpui::{AnyElement, Context, Div, div, prelude::*, px, rgb};
 
-use super::{Content, Palette, WindowState, chrome::{icon, text_button}};
+use super::{Content, Palette, Route, WindowState, chrome::{icon, text_button}};
 
 const VISIBLE_LIMIT: usize = 200;
 
 /// Resolve the native application's index, never the Tauri application's store.
-fn index_path() -> Option<PathBuf> {
+pub(super) fn data_dir() -> Option<PathBuf> {
     let absolute = |key| {
         std::env::var_os(key).map(PathBuf::from).filter(|directory| directory.is_absolute())
     };
@@ -21,7 +21,7 @@ fn index_path() -> Option<PathBuf> {
     } else {
         absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|dir| dir.join(".local").join("share")))
     };
-    root.map(|root| root.join("AniLibNative").join("downloads.json"))
+    root.map(|root| root.join("AniLibNative"))
 }
 
 impl WindowState {
@@ -29,8 +29,8 @@ impl WindowState {
     pub(super) fn load_downloads(&mut self, generation: u64, cx: &mut Context<Self>) {
         self.content = Content::Loading;
         cx.notify();
-        let task = self.runtime.spawn_blocking(|| match index_path() {
-            Some(path) => read_index(&path, VISIBLE_LIMIT).map(Content::Downloads),
+        let task = self.runtime.spawn_blocking(|| match data_dir() {
+            Some(path) => read_index(&path.join("downloads.json"), VISIBLE_LIMIT).map(Content::Downloads),
             None => return Content::Error("Не удалось определить папку данных AniLib Native."),
         }.unwrap_or(Content::Error("Не удалось прочитать список загрузок AniLib Native.")));
         cx.spawn(async move |this, cx| {
@@ -75,12 +75,28 @@ impl WindowState {
                     format!("Записей: {}", snapshot.count)
                 };
                 body = body.child(div().text_sm().text_color(rgb(p.muted)).child(label))
-                    .children(snapshot.records.iter().map(|record| download_row(record, p)));
+                    .children(snapshot.records.iter().map(|record| {
+                        let row = download_row(record, p);
+                        let id = record.id.clone();
+                        match record.status {
+                            DownloadStatus::Done => {
+                                let request = Box::new(record.request.clone());
+                                row.child(div().flex().child(text_button("download-play", "Смотреть", p)
+                                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(
+                                        Route::Offline { id: id.clone(), request: request.clone() }, w, cx)))))
+                            }
+                            DownloadStatus::Downloading | DownloadStatus::Queued => {
+                                row.child(div().flex().child(text_button("download-cancel", "Отменить", p)
+                                    .on_click(cx.listener(move |s, _, _, cx| s.cancel_native_download(id.clone(), cx)))))
+                            }
+                            _ => row,
+                        }.id(gpui::SharedString::from(record.id.clone()))
+                    }));
             }
             Content::Downloads(_) => {
                 body = body.child(download_panel(p).child("Загрузок пока нет")
                     .child(div().text_sm().text_color(rgb(p.muted))
-                        .child("Здесь будут показаны записи, сохранённые в нативном клиенте.")));
+                        .child("Скачайте серию или сезон со страницы тайтла.")));
             }
             Content::Error(message) => {
                 body = body.child(download_panel(p).child(*message)
@@ -91,9 +107,22 @@ impl WindowState {
                 body = body.child(download_panel(p).child("Читаем список загрузок…"));
             }
         }
-        body.child(div().text_sm().text_color(rgb(p.muted))
-            .child("Только просмотр сохранённых записей. Запуск загрузки, управление и воспроизведение пока недоступны."))
-            .into_any_element()
+        body.into_any_element()
+    }
+
+    fn cancel_native_download(&self, id: String, cx: &mut Context<Self>) {
+        let media = self.media.clone();
+        let generation = self.generation;
+        let task = self.runtime.spawn(async move {
+            if let Ok(manager) = media.manager().await { manager.cancel_download(&id); }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        });
+        cx.spawn(async move |weak, cx| {
+            let _ = task.await;
+            let _ = weak.update(cx, |s, cx| {
+                if s.generation == generation { s.load_downloads(generation, cx); }
+            });
+        }).detach();
     }
 }
 

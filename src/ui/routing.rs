@@ -1,5 +1,6 @@
 //! Toolkit-independent stack for native page history.
 use anilib_native::{api::models::AnimeSummary, catalog::CatalogRequest};
+use anilib_native::media::downloads::DownloadRequest;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Section {
@@ -21,6 +22,8 @@ pub enum Route {
     Feed { section: Section, page: u32, query: String },
     Catalog(CatalogRequest),
     Details(Box<AnimeSummary>),
+    Watch { title: Box<AnimeSummary>, episode_id: i64, start: Option<u32> },
+    Offline { id: String, request: Box<DownloadRequest> },
     Static(Section),
 }
 
@@ -37,7 +40,7 @@ impl Route {
         match self {
             Self::Feed { section, .. } | Self::Static(section) => Some(*section),
             Self::Catalog(_) => Some(Section::Catalog),
-            Self::Details(_) => None,
+            Self::Details(_) | Self::Watch { .. } | Self::Offline { .. } => None,
         }
     }
 }

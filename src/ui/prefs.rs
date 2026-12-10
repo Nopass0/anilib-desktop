@@ -20,11 +20,38 @@ struct DiskPreferences {
     theme: String,
     #[serde(default)]
     reduce_motion: bool,
+    #[serde(default)]
+    playback: PlaybackPreferences,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct PlaybackPreferences {
+    pub quality: i64,
+    pub autoplay_next: bool,
+    pub seek_step: u32,
+    pub autoplay: bool,
+    pub home_carousel: bool,
+    pub smooth_scroll: bool,
+    pub generate_previews: bool,
+    pub stream_connections: u8,
+    pub video_cache_gb: u32,
+}
+
+impl Default for PlaybackPreferences {
+    fn default() -> Self {
+        Self {
+            quality: 1080, autoplay_next: true, seek_step: 10, autoplay: true,
+            home_carousel: true, smooth_scroll: true, generate_previews: true,
+            stream_connections: 8, video_cache_gb: 10,
+        }
+    }
 }
 
 pub(super) struct SavedAppearance {
     pub theme: &'static Theme,
     pub reduce_motion: bool,
+    pub playback: PlaybackPreferences,
 }
 
 /// Use the native application's own config root, never a stable AniLib settings file.
@@ -72,7 +99,14 @@ impl Preferences {
         let value = stored();
         SavedAppearance {
             theme: value.as_ref().and_then(|prefs| themes::by_id(&prefs.theme)).unwrap_or_else(themes::default),
-            reduce_motion: value.is_some_and(|prefs| prefs.reduce_motion),
+            reduce_motion: value.as_ref().is_some_and(|prefs| prefs.reduce_motion),
+            playback: value.map(|prefs| PlaybackPreferences {
+                quality: prefs.playback.quality.clamp(360, 2160),
+                seek_step: prefs.playback.seek_step.clamp(5, 60),
+                stream_connections: prefs.playback.stream_connections.clamp(2, 16),
+                video_cache_gb: prefs.playback.video_cache_gb.clamp(1, 100),
+                ..prefs.playback
+            }).unwrap_or_default(),
         }
     }
 
@@ -82,11 +116,13 @@ impl Preferences {
     pub fn is_current(&self, ticket: u64) -> bool { self.latest.load(Ordering::Acquire) == ticket }
 
     /// Run on a blocking worker. Multiple queued writes cannot commit out of order.
-    pub fn save_if_current(&self, ticket: u64, theme: &'static Theme, reduce_motion: bool) -> io::Result<()> {
+    pub fn save_if_current(
+        &self, ticket: u64, theme: &'static Theme, reduce_motion: bool, playback: PlaybackPreferences,
+    ) -> io::Result<()> {
         let Some(path) = &self.path else { return Ok(()); };
         let _guard = self.lock.lock().map_err(|_| io::Error::other("preferences lock poisoned"))?;
         if !self.is_current(ticket) { return Ok(()); }
-        let saved = DiskPreferences { version: SCHEMA, theme: theme.id.to_owned(), reduce_motion };
+        let saved = DiskPreferences { version: SCHEMA, theme: theme.id.to_owned(), reduce_motion, playback };
         atomic_write(path, &serde_json::to_vec(&saved)?)
     }
 }
@@ -118,8 +154,8 @@ mod tests {
 
         let prefs = Preferences::new(Some(native.clone()));
         assert_eq!(prefs.load().theme.id, "dark");
-        prefs.save_if_current(prefs.new_write(), themes::by_id("kyoto").unwrap(), false).unwrap();
-        prefs.save_if_current(prefs.new_write(), themes::by_id("sakura").unwrap(), false).unwrap();
+        prefs.save_if_current(prefs.new_write(), themes::by_id("kyoto").unwrap(), false, PlaybackPreferences::default()).unwrap();
+        prefs.save_if_current(prefs.new_write(), themes::by_id("sakura").unwrap(), false, PlaybackPreferences::default()).unwrap();
         assert_eq!(Preferences::new(Some(native)).load().theme.id, "sakura");
         assert_eq!(fs::read(stable_file).unwrap(), b"{\"theme\":\"warm\"}");
     }
@@ -133,7 +169,7 @@ mod tests {
         let old = prefs.load();
         assert_eq!(old.theme.id, "kyoto");
         assert!(!old.reduce_motion);
-        prefs.save_if_current(prefs.new_write(), old.theme, true).unwrap();
+        prefs.save_if_current(prefs.new_write(), old.theme, true, old.playback).unwrap();
         let new = Preferences::new(Some(file)).load();
         assert_eq!(new.theme.id, "kyoto");
         assert!(new.reduce_motion);
@@ -163,8 +199,8 @@ mod tests {
         let prefs = Preferences::new(Some(path.clone()));
         let first = prefs.new_write();
         let last = prefs.new_write();
-        prefs.save_if_current(last, themes::by_id("oled").unwrap(), true).unwrap();
-        prefs.save_if_current(first, themes::by_id("forest").unwrap(), false).unwrap();
+        prefs.save_if_current(last, themes::by_id("oled").unwrap(), true, PlaybackPreferences::default()).unwrap();
+        prefs.save_if_current(first, themes::by_id("forest").unwrap(), false, PlaybackPreferences::default()).unwrap();
         let restored = Preferences::new(Some(path)).load();
         assert_eq!(restored.theme.id, "oled");
         assert!(restored.reduce_motion);

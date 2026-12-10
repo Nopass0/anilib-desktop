@@ -46,6 +46,20 @@ pub(crate) struct SignIn {
 }
 
 impl SignIn {
+    pub(crate) fn api(&self) -> Option<&AnimeApi> {
+        match &self.phase {
+            Phase::SignedIn { _api, .. } => Some(_api),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn username(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::SignedIn { user, .. } => Some(&user.username),
+            _ => None,
+        }
+    }
+
     /// Creates a signed-out view; no attempt is started and no clipboard is accessed.
     ///
     /// `guest` supplies the official token exchange transport; `runtime` runs network

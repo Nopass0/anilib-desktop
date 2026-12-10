@@ -226,9 +226,14 @@ pub async fn title(api: &AnimeApi, summary: &AnimeSummary) -> AppResult<Title> {
     } else {
         summary.slug_url.clone()
     };
-    let (detail, episodes) = tokio::join!(api.title(&slug), api.episodes(summary.id));
+    if summary.id > 0 {
+        let (detail, episodes) = tokio::join!(api.title(&slug), api.episodes(summary.id));
+        return Ok(Title { detail: detail?, episodes });
+    }
+    let detail = api.title(&slug).await?;
+    let episodes = api.episodes(detail.base.id).await;
     Ok(Title {
-        detail: detail?,
+        detail,
         episodes,
     })
 }
