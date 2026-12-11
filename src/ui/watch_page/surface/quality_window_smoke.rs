@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::{
 };
 
 thread_local! {
-    static HITBOXES: Cell<[Option<Bounds<Pixels>>; 2]> = const { Cell::new([None, None]) };
+    static HITBOXES: Cell<[Option<Bounds<Pixels>>; 7]> = const { Cell::new([None; 7]) };
 }
 
 /// Record exactly the rendered GPUI hitbox without changing pointer handling.
@@ -42,6 +42,10 @@ pub(super) fn record_hitbox(index: usize) -> impl IntoElement {
 }
 
 fn native_click(window: &Window, index: usize) -> bool {
+    native_click_fraction(window, index, 0.5)
+}
+
+fn native_click_fraction(window: &Window, index: usize, x_fraction: f32) -> bool {
     let Some(bounds) = HITBOXES.with(|boxes| boxes.get()[index]) else {
         return false;
     };
@@ -49,12 +53,12 @@ fn native_click(window: &Window, index: usize) -> bool {
         return false;
     };
     let scale = window.scale_factor();
-    let target = |origin: Pixels, size: Pixels| {
-        ((f32::from(origin) + f32::from(size) / 2.0) * scale).round() as i32
+    let target = |origin: Pixels, size: Pixels, fraction: f32| {
+        ((f32::from(origin) + f32::from(size) * fraction) * scale).round() as i32
     };
     let mut point = POINT {
-        x: target(bounds.origin.x, bounds.size.width),
-        y: target(bounds.origin.y, bounds.size.height),
+        x: target(bounds.origin.x, bounds.size.width, x_fraction),
+        y: target(bounds.origin.y, bounds.size.height, 0.5),
     };
     // Click only while the validated coordinates resolve to this fixture HWND.
     // The app must handle the native mouse event; do not call on_click or choose_source.
@@ -150,6 +154,21 @@ fn native_size(movie: &Movie) -> Option<(i32, i32)> {
     Some((size.cx, size.cy))
 }
 
+/// Require successful getters; never treat Movie::refresh's cached fallback as evidence.
+fn native_audio(movie: &Movie) -> Option<(f32, f32, bool)> {
+    unsafe {
+        Some((movie.player.GetVolume().ok()?, movie.player.GetBalance().ok()?, movie.player.GetMute().ok()?.as_bool()))
+    }
+}
+
+fn same_audio(reading: Option<(f32, f32, bool)>, before: Option<(f32, f32, bool)>, muted: bool) -> bool {
+    if let (Some((volume, balance, actual_mute)), Some((old_volume, old_balance, _))) = (reading, before) {
+        (volume - old_volume).abs() < 0.015 && (balance - old_balance).abs() < 0.01 && actual_mute == muted
+    } else {
+        false
+    }
+}
+
 #[test]
 #[ignore = "requires an interactive Windows desktop and no active user session"]
 fn click_quality_in_native_gpui_window() {
@@ -176,7 +195,7 @@ fn click_quality_in_native_gpui_window() {
     Application::new()
         .with_assets(crate::ui::Assets)
         .run(move |cx: &mut App| {
-            HITBOXES.with(|boxes| boxes.set([None, None]));
+            HITBOXES.with(|boxes| boxes.set([None; 7]));
             crate::native_fonts::register(cx);
             let window = open_scene(
                 cx,
@@ -245,6 +264,7 @@ fn click_quality_in_native_gpui_window() {
             cx.spawn(async move |cx| {
                 let mut phase = 0;
                 let mut position = 0.0;
+                let mut expected_audio = None;
                 let mut diag = String::new();
                 let mut settled = None::<Instant>;
                 for _ in 0..200 {
@@ -267,8 +287,9 @@ fn click_quality_in_native_gpui_window() {
                                 };
                                 movie.refresh();
                                 let size = native_size(movie);
+                                let audio = native_audio(movie);
                                 diag.push_str(&format!(
-                                    " movie={size:?} at={:.3} play={}",
+                                    " movie={size:?} at={:.3} play={} audio={audio:?}",
                                     movie.state.position, movie.state.playing
                                 ));
                                 match phase {
@@ -286,8 +307,33 @@ fn click_quality_in_native_gpui_window() {
                                     }
                                     1 if !movie.state.playing
                                         && (4.30..4.45).contains(&movie.state.position)
-                                        && native_click(window, 0) =>
+                                        && native_click(window, 2) =>
                                     {
+                                        phase = 11;
+                                    }
+                                    11 if page.menu == Some(PlayerMenu::Audio)
+                                        && native_click_fraction(window, 3, 0.35) =>
+                                    {
+                                        phase = 12;
+                                    }
+                                    12 if audio.is_some_and(|(volume, _, muted)| (0.30..0.40).contains(&volume) && !muted)
+                                        && native_click(window, 4) =>
+                                    {
+                                        phase = 13;
+                                    }
+                                    13 if audio.is_some_and(|(_, balance, _)| balance > 0.95)
+                                        && native_click(window, 5) =>
+                                    {
+                                        phase = 14;
+                                    }
+                                    14 if audio.is_some_and(|(volume, balance, muted)|
+                                        (0.30..0.40).contains(&volume) && balance > 0.95 && muted)
+                                        && native_click(window, 2) =>
+                                    {
+                                        expected_audio = audio;
+                                        phase = 15;
+                                    }
+                                    15 if page.menu.is_none() && native_click(window, 0) => {
                                         position = movie.state.position;
                                         phase = 2;
                                     }
@@ -321,7 +367,12 @@ fn click_quality_in_native_gpui_window() {
                                                 && (movie.state.position - position).abs() < 0.08,
                                             "{diag}"
                                         );
+                                        assert!(same_audio(audio, expected_audio, true), "{diag}");
                                         capture(window, "switched.png");
+                                        assert!(native_click(window, 6), "native mute button was not clicked");
+                                        phase = 16;
+                                    }
+                                    16 if same_audio(audio, expected_audio, false) => {
                                         unsafe { movie.player.Play() }.expect("start blue fixture");
                                         phase = 5;
                                     }

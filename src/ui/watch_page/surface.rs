@@ -815,9 +815,14 @@ impl WindowState {
                             .child("Громкость")
                             .child(format!("{volume}%")),
                     )
-                    .child(slider(playback.volume, p, cx, false))
-                    .child(
-                        menu_option(
+                    .child({
+                        let level = slider(playback.volume, p, cx, false);
+                        #[cfg(test)]
+                        let level = level.relative().child(quality_window_smoke::record_hitbox(3));
+                        level
+                    })
+                    .child({
+                        let mute = menu_option(
                             "mute-in-menu",
                             if playback.muted {
                                 "Включить звук"
@@ -831,8 +836,11 @@ impl WindowState {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.toggle_mute();
                             cx.notify();
-                        })),
-                    )
+                        }));
+                        #[cfg(test)]
+                        let mute = mute.relative().child(quality_window_smoke::record_hitbox(5));
+                        mute
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -845,7 +853,7 @@ impl WindowState {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(index, (pan, label))| {
-                                    menu_option(
+                                    let row = menu_option(
                                         ("video-balance", index),
                                         label.into(),
                                         (balance - pan).abs() < 0.01,
@@ -860,7 +868,14 @@ impl WindowState {
                                                 cx.notify();
                                             }
                                         },
-                                    ))
+                                    ));
+                                    #[cfg(test)]
+                                    let row = if index == 2 {
+                                        row.relative().child(quality_window_smoke::record_hitbox(4))
+                                    } else {
+                                        row
+                                    };
+                                    row
                                 }),
                         ),
                     )
@@ -1012,15 +1027,20 @@ impl WindowState {
                         "Следующая серия",
                         adjacent(1),
                     ))
-                    .child(control(
-                        "video-mute",
-                        volume_glyph,
-                        volume_label,
-                        p,
-                        ready,
-                        cx,
-                        |s, _, _| s.toggle_mute(),
-                    ))
+                    .child({
+                        let button = control(
+                            "video-mute",
+                            volume_glyph,
+                            volume_label,
+                            p,
+                            ready,
+                            cx,
+                            |s, _, _| s.toggle_mute(),
+                        );
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(6));
+                        button
+                    })
                     .when(width >= 500.0, |row| {
                         row.child(volume.w(px(60.0)).flex_none())
                     })
@@ -1069,15 +1089,20 @@ impl WindowState {
                                 })),
                         )
                     })
-                    .child(control(
-                        "video-audio",
-                        "audio",
-                        "Настройки звука",
-                        p,
-                        ready,
-                        cx,
-                        |s, _, cx| s.toggle_player_menu(PlayerMenu::Audio, cx),
-                    ))
+                    .child({
+                        let button = control(
+                            "video-audio",
+                            "audio",
+                            "Настройки звука",
+                            p,
+                            ready,
+                            cx,
+                            |s, _, cx| s.toggle_player_menu(PlayerMenu::Audio, cx),
+                        );
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(2));
+                        button
+                    })
                     .when(width >= 550.0, |row| {
                         row.child(control(
                             "video-theater",
