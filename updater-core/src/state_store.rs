@@ -845,6 +845,91 @@ mod tests {
     }
 
     #[test]
+    fn closing_interrupted_trial_reaps_only_its_child_and_recovers_on_reopen() {
+        use crate::{readiness::RESPONSE_BYTES, trial_supervisor::PreparedTrial};
+        use std::{process::{Child, Stdio}, sync::mpsc, thread, time::{Duration, Instant}};
+
+        struct Reap(Child);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+        }
+        fn spawn_slot(path: &Path) -> io::Result<Child> {
+            Command::new(path)
+                .args(["--exact", "state_store::tests::readiness_pipe_child"])
+                .env("ANILIB_TEST_PRIVATE_PIPE_MODE", "held-full-pipe")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+        }
+
+        let fixture = Fixture::new();
+        let mut store = fixture.initialize();
+        let active = store.slot_path(Slot::A).unwrap();
+        let inactive = store.slot_path(Slot::B).unwrap();
+        let source = std::env::current_exe().unwrap();
+        let name = source.file_name().unwrap();
+        for (slot, marker) in [(&active, b"good"), (&inactive, b"next")] {
+            fs::create_dir(slot).unwrap();
+            fs::copy(&source, slot.join(name)).unwrap();
+            fs::write(slot.join("marker"), marker).unwrap();
+        }
+        // Use an independent copy as a sentinel. It is intentionally waiting
+        // for its own input and must not be targeted by trial cleanup.
+        let mut sibling = Reap(spawn_slot(&active.join(name)).unwrap());
+        store.stage(payload("1.1.0", 5), 15).unwrap();
+        let trial = PreparedTrial::begin(&mut store, Instant::now(), Duration::from_secs(15)).unwrap();
+        let (trial, child) = trial.record_spawn_result(spawn_slot(&inactive.join(name))).unwrap();
+        let mut child = Reap(child);
+        assert_ne!(child.0.id(), sibling.0.id());
+        let expected = crate::readiness::encode_response(trial.challenge());
+        child.0.stdin.as_mut().unwrap().write_all(trial.challenge()).unwrap();
+
+        let mut endpoint = child.0.stderr.take().unwrap();
+        let (proof_tx, proof_rx) = mpsc::sync_channel(1);
+        let (closed_tx, closed_rx) = mpsc::sync_channel(1);
+        let reader = thread::spawn(move || {
+            let mut proof = [0; RESPONSE_BYTES];
+            let initial = endpoint.read_exact(&mut proof).map(|()| proof);
+            if proof_tx.send(initial).is_ok() {
+                let _ = closed_tx.send(endpoint.read(&mut [0u8; 1]));
+            }
+        });
+        assert_eq!(proof_rx.recv_timeout(Duration::from_secs(8)).unwrap().unwrap(), expected);
+        assert!(matches!(closed_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(child.0.try_wait().unwrap().is_none());
+
+        // Simulate interruption before any commit/rollback. Only drop the
+        // original private control endpoint; graceful EOF stops that child.
+        drop(trial);
+        drop(child.0.stdin.take());
+        assert_eq!(closed_rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), 0);
+        reader.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() { break status; }
+            assert!(Instant::now() < deadline, "trial child did not exit after EOF");
+            thread::sleep(Duration::from_millis(15));
+        };
+        assert!(status.success());
+        assert!(sibling.0.try_wait().unwrap().is_none(), "unrelated process was stopped");
+        drop(store);
+
+        let mut recovered = fixture.open();
+        assert!(recovered.recover_interrupted().unwrap());
+        assert!(!recovered.recover_interrupted().unwrap());
+        assert_eq!(recovered.active().unwrap(), (Slot::A, &version("1.0.0")));
+        assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
+        assert_eq!(fs::read(inactive.join("marker")).unwrap(), b"next");
+    }
+
+    #[test]
     fn confirmation_changes_active_slot_on_disk() {
         let f = Fixture::new();
         let mut a = f.initialize();

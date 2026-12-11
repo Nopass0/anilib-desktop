@@ -137,6 +137,13 @@ an EOF, then separately reaps the child and completes the reader. Reopening
 the journal still selects the known-good executable. This test does not
 implement the Windows launcher's production timeout policy.
 
+A separate interrupted-trial fixture closes the original child's private
+input without committing the journal. It verifies the response reader sees
+EOF, the trial child exits gracefully, and a concurrently running copy of
+the known-good slot remains alive. Reopening recovers the previous slot
+exactly once. This is a fixture for the launcher's cleanup contract, not
+installed Windows rollback or production activation.
+
 The trial supervisor can wait on a bounded queue driven by the inherited
 readiness pipe. The caller can shorten (but never extend) the original
 monotonic deadline. An exact response without an explicit EOF, a
