@@ -1,0 +1,304 @@
+//! Native GPUI quality selection fixture. No account, CDN, installer or release.
+
+use super::*;
+use crate::ui::{Route, open_scene, prefs::Preferences, watch_page::quality_fixture};
+use anilib_native::{
+    api::{
+        AnimeApi,
+        models::{AnimeSummary, Episode},
+    },
+    auth::TokenStore,
+    net::{ApiClient, ApiConfig},
+};
+use gpui::{App, AppContext as _, Application};
+use std::sync::atomic::AtomicBool;
+use windows::Win32::Foundation::{POINT, SIZE};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::UI::{
+    Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event},
+    WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetForegroundWindow, SetCursorPos, WindowFromPoint,
+    },
+};
+
+thread_local! {
+    static HITBOXES: Cell<[Option<Bounds<Pixels>>; 2]> = const { Cell::new([None, None]) };
+}
+
+/// Record exactly the rendered GPUI hitbox without changing pointer handling.
+pub(super) fn record_hitbox(index: usize) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            HITBOXES.with(|boxes| {
+                let mut array = boxes.get();
+                array[index] = Some(bounds);
+                boxes.set(array);
+            })
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn native_click(window: &Window, index: usize) -> bool {
+    let Some(bounds) = HITBOXES.with(|boxes| boxes.get()[index]) else {
+        return false;
+    };
+    let Some(parent) = parent_handle(window) else {
+        return false;
+    };
+    let scale = window.scale_factor();
+    let target = |origin: Pixels, size: Pixels| {
+        ((f32::from(origin) + f32::from(size) / 2.0) * scale).round() as i32
+    };
+    let mut point = POINT {
+        x: target(bounds.origin.x, bounds.size.width),
+        y: target(bounds.origin.y, bounds.size.height),
+    };
+    // Click only while the validated coordinates resolve to this fixture HWND.
+    // The app must handle the native mouse event; do not call on_click or choose_source.
+    unsafe {
+        if GetForegroundWindow() != parent.0
+            || !ClientToScreen(parent, &mut point).as_bool()
+            || SetCursorPos(point.x, point.y) == 0
+        {
+            return false;
+        }
+        let hit = WindowFromPoint(windows_sys::Win32::Foundation::POINT {
+            x: point.x,
+            y: point.y,
+        });
+        if hit.is_null() || GetAncestor(hit, GA_ROOT) != parent.0 {
+            return false;
+        }
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+    true
+}
+
+fn capture(window: &Window, name: &str) {
+    let parent = parent_handle(window).expect("capture requires the fixture HWND");
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("ANILIB_NATIVE_QUALITY_CAPTURE").expect("fixture capture directory"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("platform/windows/capture-quality-window.ps1"),
+        )
+        .args([
+            "-WindowHandle",
+            &(parent.0 as usize).to_string(),
+            "-OwnerPid",
+            &std::process::id().to_string(),
+            "-Output",
+        ])
+        .arg(dir.join(name))
+        .status()
+        .expect("start Windows fixture capture");
+    assert!(
+        status.success(),
+        "capture of controlled native window failed"
+    );
+}
+
+fn native_size(movie: &Movie) -> Option<(i32, i32)> {
+    let mut size = SIZE::default();
+    unsafe { movie.player.GetNativeVideoSize(Some(&mut size), None) }.ok()?;
+    Some((size.cx, size.cy))
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and no active user session"]
+fn click_quality_in_native_gpui_window() {
+    assert!(std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION").is_ok_and(|v| v == "1"));
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let (media, sources) = runtime
+        .block_on(quality_fixture::media(scratch.path()))
+        .unwrap();
+    let api = AnimeApi::new(Arc::new(
+        ApiClient::new(
+            ApiConfig {
+                base_url: "http://127.0.0.1:0".into(),
+                retries: 0,
+                ..Default::default()
+            },
+            Arc::new(TokenStore::memory(None)),
+        )
+        .unwrap(),
+    ));
+    let completed = Arc::new(AtomicBool::new(false));
+    let result = completed.clone();
+
+    Application::new()
+        .with_assets(crate::ui::Assets)
+        .run(move |cx: &mut App| {
+            HITBOXES.with(|boxes| boxes.set([None, None]));
+            crate::native_fonts::register(cx);
+            let window = open_scene(
+                cx,
+                runtime,
+                api,
+                Preferences::ephemeral(),
+                move |state, cx| {
+                    let title = AnimeSummary {
+                        id: 90,
+                        slug_url: "local-quality".into(),
+                        rus_name: Some("Локальный тест качества".into()),
+                        ..Default::default()
+                    };
+                    let episode = Episode {
+                        id: 90,
+                        anime_id: title.id,
+                        ..Default::default()
+                    };
+                    state.history.push(Route::Watch {
+                        title: Box::new(title.clone()),
+                        episode_id: episode.id,
+                        start: None,
+                    });
+                    state.playback.autoplay = false;
+                    state.playback.autoplay_next = false;
+                    state.playback.generate_previews = false;
+                    state.media = media;
+                    state.content = Content::Watch(Box::new(WatchPage {
+                        title,
+                        episode,
+                        episodes: vec![],
+                        sources: sources.into(),
+                        start: None,
+                        selected: 0,
+                        revision: 0,
+                        stream: None,
+                        error: None,
+                        guest: false,
+                        show_teams: false,
+                        menu: None,
+                        menu_sequence: 0,
+                        glass: None,
+                        presentation: None,
+                        theater: false,
+                        status: None,
+                    }));
+                    state.choose_source(0, cx);
+                },
+            )
+            .unwrap();
+            cx.activate(true);
+            window
+                .update(cx, |_, window, _| {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+                    };
+                    let parent = parent_handle(window).expect("fixture HWND");
+                    unsafe {
+                        SetWindowPos(parent, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE)
+                            .unwrap();
+                    }
+                    window.activate_window();
+                })
+                .unwrap();
+            let timer = cx.background_executor().clone();
+            cx.spawn(async move |cx| {
+                let mut phase = 0;
+                let mut position = 0.0;
+                let mut diag = String::new();
+                let mut settled = None::<Instant>;
+                for _ in 0..200 {
+                    timer.timer(Duration::from_millis(100)).await;
+                    let passed = window
+                        .update(cx, |scene, window, cx| {
+                            scene.shell.update(cx, |state, _| {
+                                let Content::Watch(page) = &state.content else {
+                                    return false;
+                                };
+                                diag = format!(
+                                    "phase={} quality={:?} menu={:?} error={:?}",
+                                    phase,
+                                    page.selected_quality(),
+                                    page.menu.is_some(),
+                                    page.error
+                                );
+                                let Some(movie) = state.movie.as_mut() else {
+                                    return false;
+                                };
+                                movie.refresh();
+                                let size = native_size(movie);
+                                diag.push_str(&format!(
+                                    " movie={size:?} at={:.3} play={}",
+                                    movie.state.position, movie.state.playing
+                                ));
+                                match phase {
+                                    0 if movie.started && size == Some((96, 54)) => {
+                                        movie.seek(4.375);
+                                        phase = 1;
+                                    }
+                                    1 if !movie.state.playing
+                                        && (4.30..4.45).contains(&movie.state.position)
+                                        && native_click(window, 0) =>
+                                    {
+                                        position = movie.state.position;
+                                        phase = 2;
+                                    }
+                                    2 if page.menu == Some(PlayerMenu::Quality)
+                                        && HITBOXES.with(|boxes| boxes.get()[1].is_some()) =>
+                                    {
+                                        capture(window, "menu.png");
+                                        assert!(
+                                            native_click(window, 1),
+                                            "quality row did not receive native input"
+                                        );
+                                        phase = 3;
+                                    }
+                                    3 if page.selected_quality() == Some(90)
+                                        && page.menu.is_none()
+                                        && movie.started
+                                        && size == Some((160, 90))
+                                        && !movie.state.playing
+                                        && (movie.state.position - position).abs() < 0.08 =>
+                                    {
+                                        settled = Some(Instant::now());
+                                        phase = 4;
+                                    }
+                                    4 if settled.is_some_and(|start| {
+                                        start.elapsed() >= Duration::from_millis(250)
+                                    }) =>
+                                    {
+                                        assert_eq!(size, Some((160, 90)), "{diag}");
+                                        assert!(
+                                            !movie.state.playing
+                                                && (movie.state.position - position).abs() < 0.08,
+                                            "{diag}"
+                                        );
+                                        capture(window, "switched.png");
+                                        return true;
+                                    }
+                                    _ => {}
+                                }
+                                false
+                            })
+                        })
+                        .unwrap();
+                    if passed {
+                        completed.store(true, Ordering::Release);
+                        println!("ANILIB_NATIVE_QUALITY_CLICK_PASS before={position:.3} {diag}");
+                        break;
+                    }
+                }
+                if !completed.load(Ordering::Acquire) {
+                    eprintln!("Native quality test: {diag}");
+                }
+                cx.update(|app| app.quit()).unwrap();
+            })
+            .detach();
+        });
+    assert!(
+        result.load(Ordering::Acquire),
+        "native quality menu input did not complete"
+    );
+}

@@ -98,3 +98,14 @@ cargo test --locked --bin anilib-native -- --ignored --test-threads=1
 только при обычном открытии без снимка предыдущего источника. Тест проверяет
 позицию около 4,375 с и сохранение паузы. Это не проверка авторизованного CDN,
 живых переводов, клика по меню качества или попиксельного совпадения с Tauri.
+
+
+### Native Windows quality-menu fixture
+
+On the draft quality branch, the Windows check opens the regular GPUI watch
+scene with disposable local 54p/90p clips. It sends Windows pointer input to the
+rendered button and menu row after verifying ownership of the fixture window.
+The test requires the high-resolution native frame, the prior fractional
+position, and a paused player. A diagnostic artifact captures the actual
+foreground client area before and after the switch. This fixture does not use
+a personal account, a live CDN, or a Tauri reference window.

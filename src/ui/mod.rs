@@ -170,16 +170,32 @@ pub(crate) fn open(
     runtime: Arc<tokio::runtime::Runtime>,
     api: AnimeApi,
 ) {
+    let preferences = Preferences::for_current_user();
+    if let Err(error) = open_scene(cx, runtime, api, preferences, |state, cx| state.load_route(cx)) {
+        eprintln!("Could not open AniLib: {error}");
+        cx.quit();
+    } else {
+        cx.activate(true);
+    }
+}
+
+/// Open the native application scene with its startup route supplied by its caller.
+fn open_scene(
+    cx: &mut App,
+    runtime: Arc<tokio::runtime::Runtime>,
+    api: AnimeApi,
+    preferences: Preferences,
+    initialize: impl FnOnce(&mut WindowState, &mut Context<WindowState>) + 'static,
+) -> gpui::Result<gpui::WindowHandle<Scene>> {
     let display = cx.primary_display().map(|display| {
         let size = display.bounds().size;
         (f32::from(size.width), f32::from(size.height))
     });
     let (width, height) = fit_window_size(display);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-    let preferences = Preferences::for_current_user();
     let appearance = preferences.load();
     let account = cx.new(|_| crate::signin::SignIn::new(api.clone(), runtime.clone()));
-    if let Err(error) = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -245,18 +261,13 @@ pub(crate) fn open(
                     #[cfg(windows)]
                     movie: None,
                 };
-                state.load_route(cx);
+                initialize(&mut state, cx);
                 state.start_home_carousel(window, cx);
                 state
             });
             cx.new(|_| Scene { background, shell })
         },
-    ) {
-        eprintln!("Could not open AniLib: {error}");
-        cx.quit();
-    } else {
-        cx.activate(true);
-    }
+    )
 }
 
 impl WindowState {

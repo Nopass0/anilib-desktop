@@ -114,6 +114,28 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($result -join "`n") -notmatch "test result: ok[.] 1 passed") {
             throw "Expected one native Media Foundation quality switch test to pass"
           }
+      - name: Click the actual native GPUI quality menu
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/capture/quality-resume'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $env:GPUI_DISABLE_DIRECT_COMPOSITION = '1'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'AniLibQualitySmokeData'
+          $env:ANILIB_NATIVE_QUALITY_CAPTURE = Join-Path (Get-Location) 'target/quality-smoke'
+          New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
+          $target = "ui::watch_page::surface::quality_window_smoke::click_quality_in_native_gpui_window"
+          $result = cargo test --locked --bin anilib-native $target -- --ignored --exact --nocapture
+          $result | Write-Output
+          if ($LASTEXITCODE -ne 0 -or ($result -join "`n") -notmatch "ANILIB_NATIVE_QUALITY_CLICK_PASS" -or
+              ($result -join "`n") -notmatch "test result: ok[.] 1 passed") {
+            throw "Expected one visible native quality menu test to pass"
+          }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/capture/quality-resume' && always()
+        with:
+          name: anilib-native-quality-menu
+          path: target/quality-smoke/*.png
+          if-no-files-found: ignore
       - name: Test the avatar screenshot gate
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p test_verify_avatar_frame.py

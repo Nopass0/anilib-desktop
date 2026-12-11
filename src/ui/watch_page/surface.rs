@@ -755,7 +755,7 @@ impl WindowState {
                     .gap_1()
                     .child(menu_label("Качество", p))
                     .children(options.into_iter().map(|(index, source)| {
-                        menu_option(
+                        let row = menu_option(
                             ("choose-quality", index),
                             format!("{}p", source.quality.quality),
                             index == page.selected,
@@ -764,7 +764,12 @@ impl WindowState {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.dismiss_player_menu(cx);
                             s.choose_source(index, cx);
-                        }))
+                        }));
+                        #[cfg(test)]
+                        let row = row.when(source.quality.quality == 90, |row| {
+                            row.relative().child(quality_window_smoke::record_hitbox(1))
+                        });
+                        row
                     }))
             }
             PlayerMenu::Speed => div()
@@ -1026,8 +1031,7 @@ impl WindowState {
                     )))
                     .child(div().flex_1())
                     .when_some(page.selected_quality(), |controls, quality| {
-                        controls.child(
-                            div()
+                        let button = div()
                                 .id("video-quality")
                                 .tab_stop(true)
                                 .cursor_pointer()
@@ -1041,8 +1045,10 @@ impl WindowState {
                                 .child(format!("{quality}p"))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.toggle_player_menu(PlayerMenu::Quality, cx);
-                                })),
-                        )
+                                }));
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(0));
+                        controls.child(button)
                     })
                     .when(ready, |controls| {
                         controls.child(
@@ -1327,6 +1333,9 @@ fn slider(portion: f32, p: Palette, cx: &Context<WindowState>, seek: bool) -> Di
                 ),
         )
 }
+
+#[cfg(test)]
+mod quality_window_smoke;
 
 #[cfg(test)]
 mod tests {
