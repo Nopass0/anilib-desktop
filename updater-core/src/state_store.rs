@@ -412,6 +412,7 @@ mod tests {
             release: super::super::VerifiedRelease {
                 channel: Channel::Stable, version: version(target), sequence,
                 issued_at: 10, expires_at: 20,
+                trusted_key: [0; 32], asset_name: Channel::Stable.windows_asset_name(),
                 url: String::new(), length: 0, sha256: [0; 32],
             }
         }

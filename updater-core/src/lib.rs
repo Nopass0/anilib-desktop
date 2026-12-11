@@ -122,9 +122,26 @@ pub struct VerifiedRelease {
     sequence: u64,
     issued_at: u64,
     expires_at: u64,
+    trusted_key: [u8; 32],
+    asset_name: &'static str,
     url: String,
     length: u64,
     sha256: [u8; 32],
+}
+
+/// Display-only data, without an installer URL or authority to download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateNotice {
+    channel: Channel,
+    version: Version,
+}
+
+impl UpdateNotice {
+    /// Return the verified product channel for the update label.
+    pub fn channel(&self) -> Channel { self.channel }
+
+    /// Return the version to display; this is not an installation token.
+    pub fn version(&self) -> &Version { &self.version }
 }
 
 impl VerifiedRelease {
@@ -148,6 +165,28 @@ impl VerifiedRelease {
     /// changes: verify the manifest again after a trust change.
     pub fn require_fresh(&self, now: u64) -> Result<(), Error> {
         validate_window(self.issued_at, self.expires_at, now)
+    }
+
+    /// Derive a label for the current UI state, not an install decision.
+    ///
+    /// Pass current UTC epoch seconds and the latest installation snapshot
+    /// at presentation time alongside the currently configured trust.
+    /// A disabled checker, changed trust, mismatched channels, an active trial,
+    /// invalid local records, already accepted versions or sequences, and stale metadata yield no notice.
+    /// The UI must derive it again when the clock or install state changes.
+    pub fn notice_at(&self, trust: Trust, now: u64, installed: &InstallState) -> Option<UpdateNotice> {
+        if trust.channel != self.channel
+            || trust.public_key != Some(self.trusted_key)
+            || trust.asset_name != self.asset_name
+            || installed.check(self.channel).is_err()
+            || installed.trial.is_some()
+            || self.sequence <= installed.highest_sequence
+            || self.version <= installed.highest_version
+            || self.require_fresh(now).is_err()
+        {
+            return None;
+        }
+        Some(UpdateNotice { channel: self.channel, version: self.version.clone() })
     }
 }
 
@@ -227,6 +266,8 @@ pub fn verify_manifest(
         sequence: m.sequence,
         issued_at: m.issued_at,
         expires_at: m.expires_at,
+        trusted_key: key,
+        asset_name: trust.asset_name,
         url: expected_url,
         length: m.asset_bytes,
         sha256: parse_sha256(&m.asset_sha256).ok_or(Error::InvalidManifest)?,
@@ -459,6 +500,47 @@ mod tests {
         let (key, t) = signer();
         let wire = serde_json::to_vec(&m).unwrap();
         verify_manifest(t, &wire, &sign(&key, &wire), CLOCK, installed)
+    }
+
+    #[test]
+    fn display_notice_rechecks_exact_trust_and_signed_time_without_install_authority() {
+        let installed = versions();
+        let (_, trust) = signer();
+        let release = verify(trusted(), &installed).unwrap();
+        for now in [400, 599] {
+            let label = release.notice_at(trust, now, &installed).unwrap();
+            assert_eq!(label.channel(), Channel::Stable);
+            assert_eq!(label.version(), &version("1.1.0"));
+        }
+        for now in [399, 600] {
+            assert!(release.notice_at(trust, now, &installed).is_none());
+        }
+        for changed in [
+            Trust { public_key: None, ..trust },
+            Trust { public_key: Some([9; 32]), ..trust },
+            Trust { asset_name: GPUI, ..trust },
+            Trust { channel: Channel::Experimental, ..trust },
+        ] {
+            assert!(release.notice_at(changed, CLOCK, &installed).is_none());
+        }
+    }
+
+    #[test]
+    fn checked_notice_is_not_replayed_after_trial_acceptance_or_rollback() {
+        let installed = versions();
+        let (_, trust) = signer();
+        let candidate = verify(trusted(), &installed).unwrap();
+        assert!(candidate.notice_at(trust, CLOCK, &installed).is_some());
+        let payload = verify_payload(verify(trusted(), &installed).unwrap(), FIXTURE).unwrap();
+        let staged = installed.stage(payload, CLOCK).unwrap();
+        assert!(candidate.notice_at(trust, CLOCK, &staged).is_none());
+        let restored = staged.rollback();
+        assert_eq!(restored.active(), installed.active());
+        assert!(candidate.notice_at(trust, CLOCK, &restored).is_none());
+        let later = InstallState::new(Channel::Stable, version("2.0.0"), 10).unwrap();
+        assert!(candidate.notice_at(trust, CLOCK, &later).is_none());
+        let other = InstallState::new(Channel::Experimental, version("1.0.0-experimental.1"), 10).unwrap();
+        assert!(candidate.notice_at(trust, CLOCK, &other).is_none());
     }
 
     #[test]

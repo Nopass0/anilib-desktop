@@ -167,3 +167,9 @@ response and a valid response when journal replacement is denied by a held
 read-only handle. A valid response alone must not change the committed slot;
 recovery is verified after that handle closes. This is not a live installer
 or verification of an installed release.
+
+For a future status panel, `VerifiedRelease::notice_at` projects only the
+channel and version. Pass the current trust policy, UTC time and installed
+state at display time; key or channel changes, expiry, a pending trial, and
+already accepted versions suppress old metadata. The notice has no installer
+URL or authority to download. This does not wire a UI or enable updates.
