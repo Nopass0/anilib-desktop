@@ -152,3 +152,11 @@ A missing candidate executable cancels the started trial immediately when the
 caller passes the OS spawn result to `record_spawn_result`. If the journal
 itself cannot be updated, the journal error takes precedence so the caller
 can stop and recover after restart. This does not enable installed updates.
+
+
+The copied-slot readiness fixture also exercises the original child handle
+returned by the spawn accounting step. On Windows it checks both an invalid
+response and a valid response when journal replacement is denied by a held
+read-only handle. A valid response alone must not change the committed slot;
+recovery is verified after that handle closes. This is not a live installer
+or verification of an installed release.

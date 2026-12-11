@@ -658,7 +658,8 @@ mod tests {
         }
 
         let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect", "exited-open-queue"].into_iter()
-            .chain(cfg!(windows).then_some("blocked-rollback"));
+            .chain(cfg!(windows).then_some("blocked-rollback"))
+            .chain(cfg!(windows).then_some("blocked-confirm"));
         for mode in modes {
             let fixture = Fixture::new();
             let mut store = fixture.initialize();
@@ -677,16 +678,19 @@ mod tests {
             assert_eq!(trial.plan().slot, Slot::B);
             let child_mode = match mode {
                 "blocked-rollback" => "wrong",
-                "reader-disconnect" => "good",
+                "reader-disconnect" | "blocked-confirm" => "good",
                 "exited-open-queue" => "exited",
                 other => other,
             };
-            let mut child = Reap(
-                Command::new(inactive.join(name)).args(["--exact", "state_store::tests::readiness_pipe_child"])
-                    .env("ANILIB_TEST_PRIVATE_PIPE_MODE", child_mode)
-                    .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
-                    .spawn().unwrap()
-            );
+            let spawned = Command::new(inactive.join(name))
+                .args(["--exact", "state_store::tests::readiness_pipe_child"])
+                .env("ANILIB_TEST_PRIVATE_PIPE_MODE", child_mode)
+                .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
+                .spawn();
+            let original_pid = spawned.as_ref().ok().map(Child::id);
+            let (trial, original_child) = trial.record_spawn_result(spawned).unwrap();
+            let mut child = Reap(original_child);
+            assert_eq!(Some(child.0.id()), original_pid);
             child.0.stdin.as_mut().unwrap().write_all(trial.challenge()).unwrap();
             let mut private_response = child.0.stderr.take().unwrap();
             let (tx, rx) = mpsc::channel();
@@ -750,12 +754,17 @@ mod tests {
             let journal = fixture.0.join(STATE);
             let started_bytes = fs::read(&journal).unwrap();
             #[cfg(windows)]
-            let sharing_guard = (mode == "blocked-rollback").then(|| {
+            let sharing_guard = matches!(mode, "blocked-rollback" | "blocked-confirm").then(|| {
                 use std::os::windows::fs::OpenOptionsExt as _;
                 // Permit reads for the compare-before-publish check, but
                 // deny deletion/replacement until the scan handle closes.
                 OpenOptions::new().read(true).share_mode(0x1).open(&journal).unwrap()
             });
+            if mode == "blocked-confirm" {
+                // The copied fixture sent its private proof and closed that
+                // endpoint, but it is still alive on the control pipe.
+                assert!(child.0.try_wait().unwrap().is_none());
+            }
             let outcome = if mode == "exited-open-queue" {
                 // Even with a full valid frame waiting, this intentionally
                 // open reader queue provides neither an EOF nor a disconnect.
@@ -765,10 +774,10 @@ mod tests {
                     .wait_for_response(&events_rx, Duration::from_secs(2));
                 drop(events_tx);
                 outcome
-            } else if matches!(mode, "good" | "reader-disconnect") {
+            } else if matches!(mode, "good" | "reader-disconnect" | "blocked-confirm") {
                 let (events_tx, events_rx) = mpsc::sync_channel(2);
                 events_tx.send(Ok(Some(bytes))).unwrap();
-                if mode == "good" {
+                if matches!(mode, "good" | "blocked-confirm") {
                     events_tx.send(Ok(None)).unwrap();
                 }
                 drop(events_tx);
@@ -802,7 +811,7 @@ mod tests {
                     assert!(matches!(outcome, Err(TrialError::Readiness(ReadinessError::Eof))));
                     assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
                 }
-                "blocked-rollback" => {
+                "blocked-rollback" | "blocked-confirm" => {
                     assert!(matches!(outcome, Err(TrialError::Journal(Error::Io(_)))));
                     assert_eq!(fs::read(&journal).unwrap(), started_bytes);
                     assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
@@ -813,7 +822,7 @@ mod tests {
             drop(store);
             let mut reopened = fixture.open();
             #[cfg(windows)]
-            if mode == "blocked-rollback" {
+            if matches!(mode, "blocked-rollback" | "blocked-confirm") {
                 assert!(matches!(reopened.recover_interrupted(), Err(Error::Io(_))));
                 assert_eq!(fs::read(&journal).unwrap(), started_bytes);
                 drop(sharing_guard);
