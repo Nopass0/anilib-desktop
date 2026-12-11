@@ -146,3 +146,9 @@ waits allows rollback once the trial exits, even when the reader is
 still connected and an otherwise valid response is already queued.
 The launcher must still own process/pipe cleanup; this prototype does not
 install or launch the actual desktop app.
+
+The prototype can record a trusted launch failure before reading readiness.
+A missing candidate executable cancels the started trial immediately when the
+caller passes the OS spawn result to `record_spawn_result`. If the journal
+itself cannot be updated, the journal error takes precedence so the caller
+can stop and recover after restart. This does not enable installed updates.

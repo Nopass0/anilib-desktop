@@ -25,6 +25,8 @@ pub enum Error {
     Readiness(readiness::Error),
     /// The designated child exited before the commit check.
     Exited,
+    /// The trusted launch of the selected slot failed before returning a child.
+    Spawn(io::Error),
     /// The original process handle could not be checked.
     Process(io::Error),
     /// A trusted endpoint reader failed or stopped before sending explicit EOF.
@@ -75,6 +77,24 @@ impl<'a> PreparedTrial<'a> {
     /// put these bytes in arguments, environment, inherited shared state or logs.
     pub fn challenge(&self) -> &[u8; 16] {
         self.proof.challenge()
+    }
+
+    /// Account for the trusted launch before processing readiness events.
+    ///
+    /// On success, returns this trial and the original child; bind that child
+    /// and use only the private inherited endpoint. On a spawn error, cancels
+    /// immediately; a journal failure takes precedence over the spawn error
+    /// because restart recovery may still be necessary.
+    ///
+    /// This method does not select a path, spawn a process, or own the pipes.
+    pub fn record_spawn_result(self, result: io::Result<Child>) -> Result<(Self, Child), Error> {
+        match result {
+            Ok(child) => Ok((self, child)),
+            Err(error) => {
+                self.cancel()?;
+                Err(Error::Spawn(error))
+            }
+        }
     }
 
     /// Bind the original [Child] returned by the trusted spawn operation.

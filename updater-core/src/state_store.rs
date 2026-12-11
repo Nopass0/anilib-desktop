@@ -491,6 +491,43 @@ mod tests {
     }
 
     #[test]
+    fn failed_launch_cancels_the_started_record_without_resetting_replay_state() {
+        use crate::trial_supervisor::{Error as TrialError, PreparedTrial};
+        use std::time::{Duration, Instant};
+
+        let f = Fixture::new();
+        let mut store = f.initialize();
+        let good = store.slot_path(Slot::A).unwrap();
+        let candidate = store.slot_path(Slot::B).unwrap();
+        for (slot, bytes) in [(&good, b"good"), (&candidate, b"next")] {
+            fs::create_dir(slot).unwrap();
+            fs::write(slot.join("marker"), bytes).unwrap();
+        }
+        store.stage(payload("1.1.0", 5), 15).unwrap();
+        let trial = PreparedTrial::begin(&mut store, Instant::now(), Duration::from_secs(5)).unwrap();
+        assert_eq!(trial.plan().slot, Slot::B);
+        let missing = candidate.join("no-candidate-binary.exe");
+        let failure = match trial.record_spawn_result(Command::new(missing).spawn()) {
+            Err(error) => error,
+            Ok((trial, mut child)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = trial.cancel();
+                panic!("disposable missing slot unexpectedly launched");
+            }
+        };
+        assert!(matches!(failure, TrialError::Spawn(e) if e.kind() == io::ErrorKind::NotFound));
+        drop(store);
+
+        let mut reopened = f.open();
+        assert_eq!(reopened.active().unwrap(), (Slot::A, &version("1.0.0")));
+        assert!(!reopened.recover_interrupted().unwrap());
+        assert!(matches!(reopened.stage(payload("1.1.0", 5), 15), Err(Error::Plan(PlanError::Replay))));
+        assert_eq!(fs::read(good.join("marker")).unwrap(), b"good");
+        assert_eq!(fs::read(candidate.join("marker")).unwrap(), b"next");
+    }
+
+    #[test]
     fn supervised_trial_waiting_child() {
         if std::env::var_os("ANILIB_TEST_WAIT_ON_STDIN").is_some() {
             let mut byte = [0u8; 1];
