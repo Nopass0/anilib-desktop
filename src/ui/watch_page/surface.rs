@@ -37,7 +37,7 @@ use windows::{
     core::{HSTRING, PCWSTR, PROPVARIANT, implement, w},
 };
 
-use super::{Content, WatchPage, WindowState};
+use super::{Content, WatchPage, WindowState, resume_position};
 use crate::ui::{
     Palette, Route,
     chrome::{icon, tooltip},
@@ -83,7 +83,7 @@ struct Playback {
 
 #[derive(Clone, Copy)]
 pub(super) struct SourcePresentation {
-    pub(super) position: u32,
+    position: f64,
     volume: f32,
     muted: bool,
     playing: bool,
@@ -160,6 +160,44 @@ impl Movie {
             self.player
                 .SetPosition(&MFP_POSITIONTYPE_100NS, &PROPVARIANT::from(ticks))
         };
+    }
+
+    fn start(&mut self, source: Option<SourcePresentation>, history: Option<u32>, autoplay: bool) {
+        self.started = true;
+        if let Some(position) = resume_position::for_ready_source(
+            source.map(|state| state.position),
+            history,
+            self.state.duration,
+        ) {
+            self.seek(position);
+        }
+        // Media Foundation defaults to paused; only restore playing when the
+        // source snapshot (or a fresh route's preference) requests it.
+        unsafe {
+            let _ = self.player.UpdateVideo();
+            if let Some(state) = source {
+                let _ = self.player.SetVolume(state.volume);
+                let _ = self.player.SetMute(state.muted);
+                let _ = self.player.SetBalance(state.balance);
+                let _ = self.player.SetRate(state.rate);
+            }
+            if source.map_or(autoplay, |state| state.playing) {
+                let _ = self.player.Play();
+            }
+        }
+    }
+
+    fn presentation(&self) -> Option<SourcePresentation> {
+        // A second switch while the newly opened source is not started yet
+        // must retain the previous ready source's snapshot, not zero.
+        (self.started && self.state.duration > 0.0).then_some(SourcePresentation {
+            position: self.state.position,
+            volume: self.state.volume,
+            muted: self.state.muted,
+            playing: self.state.playing,
+            rate: self.state.rate,
+            balance: self.state.balance,
+        })
     }
 
     fn refresh(&mut self) {
@@ -446,30 +484,8 @@ impl WindowState {
         }
         let previous = movie.state;
         movie.refresh();
-        let starting = !movie.started;
-        if starting {
-            movie.started = true;
-            if let Some(start) = page
-                .start
-                .filter(|start| f64::from(*start) < movie.state.duration)
-            {
-                movie.seek(f64::from(start));
-            }
-            let _ = unsafe { movie.player.UpdateVideo() };
-            if let Some(presentation) = page.presentation {
-                unsafe {
-                    let _ = movie.player.SetVolume(presentation.volume);
-                    let _ = movie.player.SetMute(presentation.muted);
-                    let _ = movie.player.SetBalance(presentation.balance);
-                    let _ = movie.player.SetRate(presentation.rate);
-                }
-            }
-            if page
-                .presentation
-                .map_or(self.playback.autoplay, |state| state.playing)
-            {
-                let _ = unsafe { movie.player.Play() };
-            }
+        if !movie.started {
+            movie.start(page.presentation, page.start, self.playback.autoplay);
         }
         if movie.state.position.floor() != previous.position.floor()
             || movie.state.duration != previous.duration
@@ -528,14 +544,7 @@ impl WindowState {
     pub(super) fn video_presentation(&mut self) -> Option<SourcePresentation> {
         let movie = self.movie.as_mut()?;
         movie.refresh();
-        (movie.state.duration > 0.0).then_some(SourcePresentation {
-            position: movie.state.position as u32,
-            volume: movie.state.volume,
-            muted: movie.state.muted,
-            playing: movie.state.playing,
-            rate: movie.state.rate,
-            balance: movie.state.balance,
-        })
+        movie.presentation()
     }
 
     fn save_playback(&self, playback: Playback, mark: bool) {
@@ -1332,7 +1341,7 @@ mod tests {
         },
     };
 
-    fn wait_for(predicate: impl Fn() -> bool) {
+    fn wait_for(mut predicate: impl FnMut() -> bool) {
         let start = Instant::now();
         while !predicate() {
             assert!(
@@ -1502,6 +1511,78 @@ mod tests {
             "video pixels and the GPUI control overlay must both be visible (video={}, panel={:#08x})",
             seen_video.load(Ordering::Relaxed), frame_color.load(Ordering::Relaxed)
         );
+    }
+
+    #[test]
+    fn quality_swap_keeps_fractional_position_and_paused_state() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let media = MediaManager::new(
+            temp.path().join("cache"), temp.path().join("downloads"),
+            &temp.path().join("index.json"), MediaTuning::default(), Arc::new(NullSink),
+        );
+        runtime.block_on(server::start(media.clone())).unwrap();
+        let register = |id: &str, encoded: &str| {
+            let raw: String = encoded.lines().collect();
+            let path = temp.path().join(format!("{id}.mp4"));
+            std::fs::write(&path, STANDARD.decode(raw).unwrap()).unwrap();
+            media.register_file(id, path).unwrap()
+        };
+        let low = register("quality-low", include_str!("../../../tests/fixtures/quality-low.mp4.b64"));
+        let high = register("quality-high", include_str!("../../../tests/fixtures/quality-high.mp4.b64"));
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap(); }
+        let parent = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_POPUP,
+                0, 0, 320, 180, None, None, HINSTANCE::default(), None,
+            ).unwrap()
+        };
+        let open = |url: &str, width: i32, height: i32| {
+            let bounds = [0, 0, 320, 180];
+            let (window, player, events) = open_video(parent, bounds, url).unwrap();
+            let mut movie = Movie {
+                window, player, bounds, region: VideoRegion::default(), events,
+                created: Instant::now(), started: false, state: Playback::default(),
+                last_saved: None, scrub: None, poll: None,
+            };
+            let mut size = windows::Win32::Foundation::SIZE::default();
+            wait_for(|| {
+                assert_eq!(movie.events.error.load(Ordering::Acquire), 0);
+                if !movie.events.ready.load(Ordering::Acquire) { return false; }
+                movie.refresh();
+                movie.state.duration > 8.0
+                    && unsafe { movie.player.GetNativeVideoSize(Some(&mut size), None) }.is_ok()
+            });
+            assert_eq!((size.cx, size.cy), (width, height));
+            movie
+        };
+        let mut first = open(&low, 96, 54);
+        first.start(None, None, false);
+        first.seek(4.375);
+        wait_for(|| {
+            first.refresh();
+            (4.30..4.45).contains(&first.state.position)
+        });
+        let snapshot = first.presentation().unwrap();
+        assert!(!snapshot.playing);
+        drop(first);
+
+        let mut second = open(&high, 160, 90);
+        assert!(second.presentation().is_none());
+        second.start(Some(snapshot), Some(1), true);
+        wait_for(|| {
+            second.refresh();
+            (second.state.position - snapshot.position).abs() < 0.08
+        });
+        std::thread::sleep(Duration::from_millis(250));
+        second.refresh();
+        assert!(!second.state.playing);
+        assert!((second.state.position - snapshot.position).abs() < 0.08);
+        drop(second);
+        unsafe { DestroyWindow(parent).unwrap(); CoUninitialize(); }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 name: AniLib GPUI experiment
 on:
   push:
-    branches: [experimental, capture/profile-avatar]
+    branches: [experimental, capture/profile-avatar, capture/quality-resume]
   workflow_dispatch:
 permissions:
   contents: read
@@ -103,6 +103,17 @@ jobs:
           New-Item -ItemType Directory -Force $prefs | Out-Null
           '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
           ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+      - name: Switch between two local Windows media sources without resetting position
+        if: runner.os == 'Windows'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $target = "ui::watch_page::surface::tests::quality_swap_keeps_fractional_position_and_paused_state"
+          $result = cargo test --locked --bin anilib-native $target -- --exact --nocapture
+          $result | Write-Output
+          if ($LASTEXITCODE -ne 0 -or ($result -join "`n") -notmatch "test result: ok[.] 1 passed") {
+            throw "Expected one native Media Foundation quality switch test to pass"
+          }
       - name: Test the avatar screenshot gate
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p test_verify_avatar_frame.py

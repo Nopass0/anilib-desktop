@@ -470,7 +470,6 @@ impl WindowState {
         {
             self.movie = None;
             if let Some(presentation) = presentation {
-                page.start = Some(presentation.position);
                 page.presentation = Some(presentation);
             }
         }
@@ -821,6 +820,8 @@ impl WindowState {
     }
 }
 
+#[cfg(windows)]
+mod resume_position;
 #[cfg(windows)]
 mod surface;
 #[cfg(windows)]
