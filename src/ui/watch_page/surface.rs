@@ -1516,23 +1516,25 @@ mod tests {
 
     #[test]
     fn quality_swap_keeps_fractional_position_and_paused_state() {
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use super::super::{open_source, quality_fixture};
+        use anilib_native::{auth::TokenStore, net::{ApiClient, ApiConfig}};
 
         let temp = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let media = MediaManager::new(
-            temp.path().join("cache"), temp.path().join("downloads"),
-            &temp.path().join("index.json"), MediaTuning::default(), Arc::new(NullSink),
-        );
-        runtime.block_on(server::start(media.clone())).unwrap();
-        let register = |id: &str, encoded: &str| {
-            let raw: String = encoded.lines().collect();
-            let path = temp.path().join(format!("{id}.mp4"));
-            std::fs::write(&path, STANDARD.decode(raw).unwrap()).unwrap();
-            media.register_file(id, path).unwrap()
-        };
-        let low = register("quality-low", include_str!("../../../tests/fixtures/quality-low.mp4.b64"));
-        let high = register("quality-high", include_str!("../../../tests/fixtures/quality-high.mp4.b64"));
+        let (media, [low_source, high_source]) = runtime.block_on(quality_fixture::media(temp.path())).unwrap();
+        // Even an accidental remote resolution cannot use a production endpoint.
+        let api = anilib_native::api::AnimeApi::new(Arc::new(ApiClient::new(
+            ApiConfig { base_url: "http://127.0.0.1:0".into(), retries: 0, ..Default::default() },
+            Arc::new(TokenStore::memory(None)),
+        ).unwrap()));
+        let low = runtime.block_on(open_source(&api, &media, low_source.clone())).unwrap();
+        let high = runtime.block_on(open_source(&api, &media, high_source)).unwrap();
+        let mut different_player = low_source.clone();
+        different_player.player_id += 1;
+        assert!(runtime.block_on(open_source(&api, &media, different_player)).is_err());
+        let mut different_team = low_source;
+        different_team.team = String::from("other fixture team");
+        assert!(runtime.block_on(open_source(&api, &media, different_team)).is_err());
 
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap(); }
         let parent = unsafe {
