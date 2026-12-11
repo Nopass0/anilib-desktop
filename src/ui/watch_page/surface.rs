@@ -484,7 +484,8 @@ impl WindowState {
         }
         let previous = movie.state;
         movie.refresh();
-        if !movie.started {
+        let starting = !movie.started;
+        if starting {
             movie.start(page.presentation, page.start, self.playback.autoplay);
         }
         if movie.state.position.floor() != previous.position.floor()
