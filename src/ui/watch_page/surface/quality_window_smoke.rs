@@ -13,7 +13,7 @@ use anilib_native::{
 use gpui::{App, AppContext as _, Application};
 use std::sync::atomic::AtomicBool;
 use windows::Win32::Foundation::{POINT, SIZE};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event},
     WindowsAndMessaging::{
@@ -76,6 +76,44 @@ fn native_click(window: &Window, index: usize) -> bool {
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
     }
     true
+}
+
+/// Sample the actually visible client pixels, not the decoder's native size.
+fn visible_fixture_color(window: &Window, movie: &Movie, cyan: bool) -> bool {
+    let Some(parent) = parent_handle(window) else { return false };
+    let [_, _, width, height] = movie.bounds;
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    unsafe {
+        if GetForegroundWindow() != parent.0 {
+            return false;
+        }
+        let screen = GetDC(HWND::default());
+        if screen.0.is_null() {
+            return false;
+        }
+        let mut hits = 0;
+        for (x, y) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            let mut point = POINT { x: width * x / 5, y: height * y / 5 };
+            if !ClientToScreen(movie.window, &mut point).as_bool() {
+                continue;
+            }
+            let screen_point = windows_sys::Win32::Foundation::POINT { x: point.x, y: point.y };
+            let hit = WindowFromPoint(screen_point);
+            if hit.is_null() || GetAncestor(hit, GA_ROOT) != parent.0 {
+                continue;
+            }
+            let color = GetPixel(screen, point.x, point.y).0;
+            let (r, g, b) = (color & 255, (color >> 8) & 255, (color >> 16) & 255);
+            let green_ok = if cyan { g >= 170 } else { g <= 55 };
+            if color != u32::MAX && r <= 55 && b >= 170 && green_ok {
+                hits += 1;
+            }
+        }
+        let _ = ReleaseDC(HWND::default(), screen);
+        hits >= 2
+    }
 }
 
 fn capture(window: &Window, name: &str) {
@@ -235,6 +273,14 @@ fn click_quality_in_native_gpui_window() {
                                 ));
                                 match phase {
                                     0 if movie.started && size == Some((96, 54)) => {
+                                        unsafe { movie.player.Play() }.expect("start cyan fixture");
+                                        phase = 10;
+                                    }
+                                    10 if movie.state.playing
+                                        && visible_fixture_color(window, movie, true) =>
+                                    {
+                                        capture(window, "playing-low.png");
+                                        unsafe { movie.player.Pause() }.expect("pause cyan fixture");
                                         movie.seek(4.375);
                                         phase = 1;
                                     }
@@ -276,6 +322,14 @@ fn click_quality_in_native_gpui_window() {
                                             "{diag}"
                                         );
                                         capture(window, "switched.png");
+                                        unsafe { movie.player.Play() }.expect("start blue fixture");
+                                        phase = 5;
+                                    }
+                                    5 if movie.state.playing
+                                        && movie.state.position > position + 0.08
+                                        && visible_fixture_color(window, movie, false) =>
+                                    {
+                                        capture(window, "playing-high.png");
                                         return true;
                                     }
                                     _ => {}
@@ -286,7 +340,7 @@ fn click_quality_in_native_gpui_window() {
                         .unwrap();
                     if passed {
                         completed.store(true, Ordering::Release);
-                        println!("ANILIB_NATIVE_QUALITY_CLICK_PASS before={position:.3} {diag}");
+                        println!("ANILIB_NATIVE_QUALITY_CLICK_PASS native_colors=cyan,blue before={position:.3} {diag}");
                         break;
                     }
                 }
