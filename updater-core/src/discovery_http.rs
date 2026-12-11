@@ -1,6 +1,9 @@
 //! Anonymous blocking discovery adapter. Call on a background thread, never on
 //! a UI/async runtime thread. Does not expose or fetch installer assets.
 
+mod schedule;
+pub use schedule::{CheckSchedule, Poll};
+
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::{
