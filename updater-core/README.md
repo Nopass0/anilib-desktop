@@ -173,3 +173,12 @@ channel and version. Pass the current trust policy, UTC time and installed
 state at display time; key or channel changes, expiry, a pending trial, and
 already accepted versions suppress old metadata. The notice has no installer
 URL or authority to download. This does not wire a UI or enable updates.
+
+### Stable Settings presentation fixture
+
+`UpdateNotice` serializes only the verified channel and version. An offline
+fixture is compared against a release signed with the disposable test key,
+including the absent result at the expiry boundary. The Stable Settings view
+accepts this display-only projection and never provides a link, a download
+button or an installation command. Normal routes pass no notice: no production
+verifier, signing key, discovery or automatic update is enabled by this change.

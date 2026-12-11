@@ -130,7 +130,7 @@ pub struct VerifiedRelease {
 }
 
 /// Display-only data, without an installer URL or authority to download.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UpdateNotice {
     channel: Channel,
     version: Version,
@@ -523,6 +523,21 @@ mod tests {
         ] {
             assert!(release.notice_at(changed, CLOCK, &installed).is_none());
         }
+    }
+
+    #[test]
+    fn offline_notice_projection_matches_the_settings_fixture() {
+        let installed = versions();
+        let (_, trust) = signer();
+        let release = verify(trusted(), &installed).unwrap();
+        let view = json!({
+            "available": release.notice_at(trust, CLOCK, &installed),
+            "unavailable": release.notice_at(trust, 600, &installed),
+        });
+        let expected: Value = serde_json::from_str(
+            include_str!("../tests/fixtures/notice-display.json")
+        ).unwrap();
+        assert_eq!(view, expected);
     }
 
     #[test]
