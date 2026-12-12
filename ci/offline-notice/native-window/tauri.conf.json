@@ -1,0 +1,15 @@
+{
+  "productName": "AniLib Offline Notice Proof",
+  "version": "0.0.0",
+  "identifier": "org.anilib.offline-notice-proof",
+  "build": {"frontendDist": "fixture-dist"},
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [{"label": "proof", "title": "AniLib Offline Notice Proof", "width": 960, "height": 600}],
+    "security": {
+      "csp": "default-src 'none'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'",
+      "capabilities": []
+    }
+  },
+  "bundle": {"active": false}
+}
