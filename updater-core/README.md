@@ -66,7 +66,9 @@ The [Tauri updater](https://v2.tauri.app/plugin/updater/) supports signed MSI/NS
 - Write replacements to an exclusive same-directory temporary file, flush its bytes, close it, and use same-directory namespace replacement. Never delete the committed record to retry a failed replace. On Unix the parent directory is also synced; a post-replace sync error marks the session unusable and requires reopening it. On Windows only the sibling file itself is synced in this prototype, **not the parent directory**; abrupt power loss, antivirus/sharing effects, rename behavior on the supported filesystem, and permissions still need native validation and policy. No power-loss guarantee or enabled installer is claimed.
 - After staging, persist `start_trial` before launch. A fresh process calls `recover_interrupted` before retrying; this preserves the previous slot and rejection of the failed release. A trusted launcher may call `confirm` only with its own successful health proof. The prototype never creates, deletes or executes an application file. Restrict use to a controller process; do not expose these operations to remote calls or untrusted IPC.
 
-Linux process tests simulate unclean exit by starting a child, persisting `Started`, skipping destructors via process exit, and reopening from the parent. They prove release of the OS lock, retention of both installed markers, old-slot selection, anti-replay survival, successful state replacement, and refusal to clobber an existing malformed record. A Windows-only sharing-conflict test is included for the native test matrix but was not run in the development environment.
+Linux process tests simulate unclean exit by starting a child, persisting `Started`, skipping destructors via process exit, and reopening from the parent. They prove release of the OS lock, retention of both installed markers, old-slot selection, anti-replay survival, successful state replacement, and refusal to clobber an existing malformed record.
+
+The [native Windows test job](https://github.com/Nopass0/anilib-desktop/actions/runs/48972602641/job/150626619746) ran the sharing-conflict and real copied-slot process fixtures at `faad66e`: 37 all-feature and 24 default-feature tests passed. The fixtures verify journal replacement fails without activating or abandoning a slot while the sharing handle is held. After the handle closes, restart recovery selects the known-good slot exactly once. These are temporary test directories with synthetic executables. They do not validate the installed application's ACL, the installer, antivirus behavior, or power-loss durability.
 
 ### Optional update discovery
 
@@ -153,6 +155,14 @@ waits allows rollback once the trial exits, even when the reader is
 still connected and an otherwise valid response is already queued.
 The launcher must still own process/pipe cleanup; this prototype does not
 install or launch the actual desktop app.
+
+Before enabling updates, test a real Windows installation in an isolated
+profile under the same non-administrator account that will run AniLib:
+verify the installation directory and state have the intended private ACL,
+use an authenticated channel and the exact signed installer bytes, and
+exercise a healthy trial plus one failed trial and restart rollback. Keep
+the known-good installation usable without network access. Neither the
+temporary-slot proof nor a successful installer exit satisfies this gate.
 
 The prototype can record a trusted launch failure before reading readiness.
 A missing candidate executable cancels the started trial immediately when the
