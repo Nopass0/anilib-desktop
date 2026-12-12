@@ -12,6 +12,7 @@ import { APP_SHORTCUTS } from "../components/GlobalHotkeys";
 import { Segmented, Switch } from "../components/ui";
 import { Slider } from "../components/Slider";
 import { MtCard } from "../components/MtCard";
+import { UpdateNoticeView } from "../components/UpdateNoticeView";
 import { onBackend } from "../lib/events";
 import { formatBytes } from "../lib/format";
 import { ipc, toAppError } from "../lib/ipc";
@@ -99,7 +100,12 @@ function Card({ icon: Icon, title, children }: { icon: typeof Palette; title: st
   );
 }
 
-export default function SettingsPage(): ReactNode {
+interface SettingsPageProps {
+  /** Display-only input. Normal routes provide no notice until a native producer exists. */
+  updateNotice?: unknown;
+}
+
+export default function SettingsPage({ updateNotice }: SettingsPageProps): ReactNode {
   const { settings: s, update } = useSettings();
   const { user, logout, setDialogOpen } = useAuth();
   const toast = useToast();
@@ -252,6 +258,7 @@ export default function SettingsPage(): ReactNode {
   return (
     <div className="settings">
       <h1 className="h1">Настройки</h1>
+      <UpdateNoticeView notice={updateNotice} />
 
       <nav className="settings-nav" aria-label="Разделы настроек">
         {[
