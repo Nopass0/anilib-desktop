@@ -46,7 +46,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx --no-install vitest run offline-notice/entry.test.tsx src/components/UpdateNoticeView.test.tsx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test ci/offline-notice/probe-webview.test.mjs
+          node --test ci/offline-notice/probe-webview.node-checks.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx --no-install vite build --config offline-notice/vite.config.mjs --outDir ci/offline-notice/native-window/fixture-dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
