@@ -152,6 +152,10 @@ monotonic deadline. An exact response without an explicit EOF, a
 disconnected reader, or a held-open pipe never activates the trial slot.
 A copied-slot fixture also supplies a reader I/O error after a full proof:
 it reports the transport failure and reopens on the known-good slot.
+The success, reader failure and interrupted-trial fixtures launch copied
+executables from private paths containing spaces and Cyrillic in both the
+installation-directory fixture and the executable filename. This exercises
+path handling on the test platform, not an installed update.
 A nonblocking check of the original process handle between short idle
 waits allows rollback once the trial exits, even when the reader is
 still connected and an otherwise valid response is already queued.

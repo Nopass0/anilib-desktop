@@ -366,10 +366,14 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_prefix("anilib-state-test")
+        }
+
+        fn with_prefix(prefix: &str) -> Self {
             let mut nonce = [0; 16];
             SystemRandom::new().fill(&mut nonce).unwrap();
             let name = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let path = std::env::temp_dir().join(format!("anilib-state-test-{name}"));
+            let path = std::env::temp_dir().join(format!("{prefix}-{name}"));
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -662,7 +666,12 @@ mod tests {
             .chain(cfg!(windows).then_some("blocked-rollback"))
             .chain(cfg!(windows).then_some("blocked-confirm"));
         for mode in modes {
-            let fixture = Fixture::new();
+            let unicode_path = matches!(mode, "good" | "reader-error");
+            let fixture = if unicode_path {
+                Fixture::with_prefix("AniLib пробная версия")
+            } else {
+                Fixture::new()
+            };
             let mut store = fixture.initialize();
             let active = store.slot_path(Slot::A).unwrap();
             let inactive = store.slot_path(Slot::B).unwrap();
@@ -671,7 +680,11 @@ mod tests {
                 fs::write(path.join("marker"), marker).unwrap();
             }
             let source = std::env::current_exe().unwrap();
-            let name = source.file_name().unwrap();
+            let name = if unicode_path {
+                std::ffi::OsStr::new("AniLib Проверка.exe")
+            } else {
+                source.file_name().unwrap()
+            };
             fs::copy(&source, active.join(name)).unwrap();
             fs::copy(&source, inactive.join(name)).unwrap();
             store.stage(payload("1.1.0", 5), 15).unwrap();
@@ -877,12 +890,12 @@ mod tests {
                 .spawn()
         }
 
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_prefix("AniLib прерванная проверка");
         let mut store = fixture.initialize();
         let active = store.slot_path(Slot::A).unwrap();
         let inactive = store.slot_path(Slot::B).unwrap();
         let source = std::env::current_exe().unwrap();
-        let name = source.file_name().unwrap();
+        let name = std::ffi::OsStr::new("AniLib Проверка.exe");
         for (slot, marker) in [(&active, b"good"), (&inactive, b"next")] {
             fs::create_dir(slot).unwrap();
             fs::copy(&source, slot.join(name)).unwrap();
