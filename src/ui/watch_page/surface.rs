@@ -782,7 +782,7 @@ impl WindowState {
                         .into_iter()
                         .enumerate()
                         .map(|(index, speed)| {
-                            menu_option(
+                            let row = menu_option(
                                 ("choose-speed", index),
                                 format!("{speed}×"),
                                 (playback.rate - speed).abs() < 0.01,
@@ -797,7 +797,12 @@ impl WindowState {
                                         s.dismiss_player_menu(cx);
                                     }
                                 },
-                            ))
+                            ));
+                            #[cfg(test)]
+                            let row = row.when(speed == quality_window_smoke::TEST_RATE, |row| {
+                                row.relative().child(quality_window_smoke::record_hitbox(8))
+                            });
+                            row
                         }),
                 ),
             PlayerMenu::Audio => {
@@ -1071,23 +1076,24 @@ impl WindowState {
                         controls.child(button)
                     })
                     .when(ready, |controls| {
-                        controls.child(
-                            div()
-                                .id("video-speed")
-                                .tab_stop(true)
-                                .cursor_pointer()
-                                .px_2()
-                                .h(px(32.0))
-                                .flex()
-                                .items_center()
-                                .rounded_md()
-                                .hover(|b| b.bg(rgb(0x303035)))
-                                .tooltip(tooltip("Скорость воспроизведения", p))
-                                .child(format!("{}×", state.rate))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.toggle_player_menu(PlayerMenu::Speed, cx)
-                                })),
-                        )
+                        let button = div()
+                            .id("video-speed")
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .px_2()
+                            .h(px(32.0))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .hover(|b| b.bg(rgb(0x303035)))
+                            .tooltip(tooltip("Скорость воспроизведения", p))
+                            .child(format!("{}×", state.rate))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.toggle_player_menu(PlayerMenu::Speed, cx)
+                            }));
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(7));
+                        controls.child(button)
                     })
                     .child({
                         let button = control(

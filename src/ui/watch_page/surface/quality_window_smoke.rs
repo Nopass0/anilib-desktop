@@ -21,8 +21,10 @@ use windows_sys::Win32::UI::{
     },
 };
 
+pub(super) const TEST_RATE: f32 = 1.5;
+
 thread_local! {
-    static HITBOXES: Cell<[Option<Bounds<Pixels>>; 7]> = const { Cell::new([None; 7]) };
+    static HITBOXES: Cell<[Option<Bounds<Pixels>>; 9]> = const { Cell::new([None; 9]) };
 }
 
 /// Record exactly the rendered GPUI hitbox without changing pointer handling.
@@ -161,6 +163,14 @@ fn native_audio(movie: &Movie) -> Option<(f32, f32, bool)> {
     }
 }
 
+fn native_rate(movie: &Movie) -> Option<f32> {
+    unsafe { movie.player.GetRate() }.ok()
+}
+
+fn fixture_rate_matches(rate: Option<f32>) -> bool {
+    rate.is_some_and(|actual| (actual - TEST_RATE).abs() < 0.01)
+}
+
 fn same_audio(reading: Option<(f32, f32, bool)>, before: Option<(f32, f32, bool)>, muted: bool) -> bool {
     if let (Some((volume, balance, actual_mute)), Some((old_volume, old_balance, _))) = (reading, before) {
         (volume - old_volume).abs() < 0.015 && (balance - old_balance).abs() < 0.01 && actual_mute == muted
@@ -195,7 +205,7 @@ fn click_quality_in_native_gpui_window() {
     Application::new()
         .with_assets(crate::ui::Assets)
         .run(move |cx: &mut App| {
-            HITBOXES.with(|boxes| boxes.set([None; 7]));
+            HITBOXES.with(|boxes| boxes.set([None; 9]));
             crate::native_fonts::register(cx);
             let window = open_scene(
                 cx,
@@ -288,8 +298,9 @@ fn click_quality_in_native_gpui_window() {
                                 movie.refresh();
                                 let size = native_size(movie);
                                 let audio = native_audio(movie);
+                                let rate = native_rate(movie);
                                 diag.push_str(&format!(
-                                    " movie={size:?} at={:.3} play={} audio={audio:?}",
+                                    " movie={size:?} at={:.3} play={} audio={audio:?} rate={rate:?}",
                                     movie.state.position, movie.state.playing
                                 ));
                                 match phase {
@@ -333,7 +344,18 @@ fn click_quality_in_native_gpui_window() {
                                         expected_audio = audio;
                                         phase = 15;
                                     }
-                                    15 if page.menu.is_none() && native_click(window, 0) => {
+                                    15 if page.menu.is_none() && native_click(window, 7) => {
+                                        phase = 17;
+                                    }
+                                    17 if page.menu == Some(PlayerMenu::Speed)
+                                        && HITBOXES.with(|boxes| boxes.get()[8].is_some()) =>
+                                    {
+                                        capture(window, "speed-menu.png");
+                                        assert!(native_click(window, 8), "native 1.5x row was not clicked");
+                                        phase = 18;
+                                    }
+                                    18 if page.menu.is_none() && fixture_rate_matches(rate)
+                                        && !movie.state.playing && native_click(window, 0) => {
                                         position = movie.state.position;
                                         phase = 2;
                                     }
@@ -368,6 +390,7 @@ fn click_quality_in_native_gpui_window() {
                                             "{diag}"
                                         );
                                         assert!(same_audio(audio, expected_audio, true), "{diag}");
+                                        assert!(fixture_rate_matches(rate), "{diag}");
                                         capture(window, "switched.png");
                                         assert!(native_click(window, 6), "native mute button was not clicked");
                                         phase = 16;
@@ -376,7 +399,7 @@ fn click_quality_in_native_gpui_window() {
                                         unsafe { movie.player.Play() }.expect("start blue fixture");
                                         phase = 5;
                                     }
-                                    5 if movie.state.playing
+                                    5 if movie.state.playing && fixture_rate_matches(rate)
                                         && movie.state.position > position + 0.08
                                         && visible_fixture_color(window, movie, false) =>
                                     {
