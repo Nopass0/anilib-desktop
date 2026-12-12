@@ -122,6 +122,7 @@ jobs:
           $env:GPUI_DISABLE_DIRECT_COMPOSITION = '1'
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'AniLibQualitySmokeData'
           $env:ANILIB_NATIVE_QUALITY_CAPTURE = Join-Path (Get-Location) 'target/quality-smoke'
+          $env:ANILIB_NATIVE_AUDIO_METER = '1'
           New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
           $target = "ui::watch_page::surface::quality_window_smoke::click_quality_in_native_gpui_window"
           $result = cargo test --locked --bin anilib-native $target -- --ignored --exact --nocapture

@@ -1,5 +1,8 @@
 //! Native GPUI quality selection fixture. No account, CDN, installer or release.
 
+#[path = "quality_session_meter.rs"]
+mod quality_session_meter;
+
 use super::*;
 use crate::ui::{Route, open_scene, prefs::Preferences, watch_page::quality_fixture};
 use anilib_native::{
@@ -277,6 +280,11 @@ fn click_quality_in_native_gpui_window() {
                 let mut expected_audio = None;
                 let mut diag = String::new();
                 let mut settled = None::<Instant>;
+                let measure_audio = std::env::var("ANILIB_NATIVE_AUDIO_METER").ok().as_deref() == Some("1");
+                let mut meter_started = None::<Instant>;
+                let mut meter_samples = 0;
+                let mut meter_reason = "right-only signal not established";
+                let mut audible = [0.0; 2];
                 for _ in 0..200 {
                     timer.timer(Duration::from_millis(100)).await;
                     let passed = window
@@ -404,7 +412,54 @@ fn click_quality_in_native_gpui_window() {
                                         && visible_fixture_color(window, movie, false) =>
                                     {
                                         capture(window, "playing-high.png");
-                                        return true;
+                                        if !measure_audio {
+                                            return true;
+                                        }
+                                        meter_started = Some(Instant::now());
+                                        phase = 19;
+                                    }
+                                    19 | 20 => {
+                                        let elapsed = meter_started.expect("meter phase started").elapsed();
+                                        let muted = phase == 20;
+                                        if elapsed >= Duration::from_secs(2) {
+                                            println!("ANILIB_AUDIO_SESSION_UNVERIFIED stage={} reason={meter_reason}",
+                                                if muted { "muted" } else { "right-channel" });
+                                            return true;
+                                        }
+                                        // Discard mixer data around the transition, and validate
+                                        // multiple observations, not a single peak or missing data.
+                                        if elapsed < Duration::from_millis(300) {
+                                            return false;
+                                        }
+                                        match quality_session_meter::own_stereo_peaks() {
+                                            Ok([left, right]) if !muted && right >= 0.003 && left <= right * 0.15 => {
+                                                meter_samples += 1;
+                                                audible = [left, right];
+                                            }
+                                            Ok([left, right]) if muted && left.max(right) <= 0.001
+                                                && same_audio(audio, expected_audio, true) =>
+                                            {
+                                                meter_samples += 1;
+                                                if meter_samples >= 3 {
+                                                    println!("ANILIB_AUDIO_SESSION_PATTERN_PASS before={audible:?} muted={:?}", [left, right]);
+                                                    return true;
+                                                }
+                                            }
+                                            Ok(_) => {
+                                                meter_samples = 0;
+                                                meter_reason = if muted { "muted signal not established" } else { "right-only signal not established" };
+                                            }
+                                            Err(reason) => {
+                                                meter_samples = 0;
+                                                meter_reason = reason;
+                                            }
+                                        }
+                                        if !muted && meter_samples >= 3 && native_click(window, 6) {
+                                            meter_samples = 0;
+                                            meter_reason = "muted signal not established";
+                                            meter_started = Some(Instant::now());
+                                            phase = 20;
+                                        }
                                     }
                                     _ => {}
                                 }

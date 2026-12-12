@@ -106,6 +106,15 @@ On the draft quality branch, the Windows check opens the regular GPUI watch
 scene with disposable local 54p/90p clips. It sends Windows pointer input to the
 rendered button and menu row after verifying ownership of the fixture window.
 The test requires the high-resolution native frame, the prior fractional
-position, and a paused player. A diagnostic artifact captures the actual
+position, and a paused player, then checks playback at 1.5×. An artifact captures the actual
 foreground client area before and after the switch. This fixture does not use
 a personal account, a live CDN, or a Tauri reference window.
+
+With `ANILIB_NATIVE_AUDIO_METER=1`, the same test optionally checks peaks
+from its own active stereo Windows audio session. It looks for a right-channel
+signal after the quality change, then presses the app's own mute control and
+looks for silence while video plays. It never records audio or reads the
+device-wide mix. An unavailable render endpoint, ambiguous session, or
+inconclusive measurements produce `ANILIB_AUDIO_SESSION_UNVERIFIED`; the
+quality-menu result alone does not establish audio output. A positive meter
+result checks the software session, not speakers or headphones.
