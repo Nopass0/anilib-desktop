@@ -150,6 +150,8 @@ The trial supervisor can wait on a bounded queue driven by the inherited
 readiness pipe. The caller can shorten (but never extend) the original
 monotonic deadline. An exact response without an explicit EOF, a
 disconnected reader, or a held-open pipe never activates the trial slot.
+A copied-slot fixture also supplies a reader I/O error after a full proof:
+it reports the transport failure and reopens on the known-good slot.
 A nonblocking check of the original process handle between short idle
 waits allows rollback once the trial exits, even when the reader is
 still connected and an otherwise valid response is already queued.

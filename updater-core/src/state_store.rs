@@ -658,7 +658,7 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect", "exited-open-queue"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect", "reader-error", "exited-open-queue"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"))
             .chain(cfg!(windows).then_some("blocked-confirm"));
         for mode in modes {
@@ -679,7 +679,7 @@ mod tests {
             assert_eq!(trial.plan().slot, Slot::B);
             let child_mode = match mode {
                 "blocked-rollback" => "wrong",
-                "reader-disconnect" | "blocked-confirm" => "good",
+                "reader-disconnect" | "reader-error" | "blocked-confirm" => "good",
                 "exited-open-queue" => "exited",
                 other => other,
             };
@@ -775,11 +775,13 @@ mod tests {
                     .wait_for_response(&events_rx, Duration::from_secs(2));
                 drop(events_tx);
                 outcome
-            } else if matches!(mode, "good" | "reader-disconnect" | "blocked-confirm") {
+            } else if matches!(mode, "good" | "reader-disconnect" | "reader-error" | "blocked-confirm") {
                 let (events_tx, events_rx) = mpsc::sync_channel(2);
                 events_tx.send(Ok(Some(bytes))).unwrap();
                 if matches!(mode, "good" | "blocked-confirm") {
                     events_tx.send(Ok(None)).unwrap();
+                } else if mode == "reader-error" {
+                    events_tx.send(Err(io::Error::other("test reader stopped before EOF"))).unwrap();
                 }
                 drop(events_tx);
                 trial.bind(&mut child.0).wait_for_response(&events_rx, Duration::from_secs(2))
@@ -806,6 +808,12 @@ mod tests {
                 "reader-disconnect" => {
                     assert!(matches!(outcome, Err(TrialError::Transport(ref error))
                         if error.kind() == io::ErrorKind::UnexpectedEof));
+                    assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
+                }
+                "reader-error" => {
+                    assert!(matches!(outcome, Err(TrialError::Transport(ref error))
+                        if error.kind() == io::ErrorKind::Other
+                        && error.to_string() == "test reader stopped before EOF"));
                     assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
                 }
                 "empty" | "truncated" => {
