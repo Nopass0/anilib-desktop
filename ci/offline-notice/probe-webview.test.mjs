@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {choose,locationOf,validate,selectLocalInspector} from './probe-webview.mjs';
+import {choose,locationOf,validate,selectLocalInspector,waitForLocalInspector} from './probe-webview.mjs';
 const valid = {
  type:'page', url:'http://tauri.localhost/#/settings',
  webSocketDebuggerUrl:'ws://127.0.0.1:14781/devtools/page/ONLY_FIXTURE_1',
@@ -80,6 +80,39 @@ test('real loopback HTTP selection accepts bounded JSON and never follows redire
    await assert.rejects(selectLocalInspector(port),/byte limit/);
    mode='utf8';
    await assert.rejects(selectLocalInspector(port),/utf-8/i);
+ }finally{
+   server.closeAllConnections();
+   await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+ }
+});
+
+test('owned inspector can publish the native page after listening',async()=>{
+ let count=0; let mode='startup';
+ const server=createServer((req,res)=>{
+   assert.equal(req.url,'/json/list');
+   count++;
+   const body={...valid,webSocketDebuggerUrl:
+     `ws://127.0.0.1:${server.address().port}/devtools/page/ONLY_FIXTURE_1`};
+   const state=mode==='startup'?[[],[{type:'page',url:'about:blank'}],
+     [{...body,webSocketDebuggerUrl:undefined}],[body]][Math.min(count-1,3)]
+     :mode==='duplicate'?[body,body]
+     :mode==='wrong'?[{...body,webSocketDebuggerUrl:'ws://localhost:14781/devtools/page/A'}]:[];
+   res.setHeader('Content-Type','application/json');
+   res.end(JSON.stringify(state));
+ });
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ try{
+   const {port}=server.address();
+   assert.equal((await waitForLocalInspector(port,2000)).url,valid.url);
+   assert.equal(count,4);
+   for(const bad of ['duplicate','wrong']){
+     mode=bad;const before=count;
+     await assert.rejects(waitForLocalInspector(port,1000),/exactly one/);
+     assert.equal(count,before+1);
+   }
+   mode='empty';
+   await assert.rejects(waitForLocalInspector(port,0),/publish a ready fixture page/);
  }finally{
    server.closeAllConnections();
    await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));

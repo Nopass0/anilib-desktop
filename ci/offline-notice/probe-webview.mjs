@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 
 const nativeOrigins = new Set(['http://tauri.localhost','https://tauri.localhost','tauri://localhost']);
@@ -42,7 +43,7 @@ export function validate({text,controls,body},mode){
     assert.ok(!/https?:\/\//.test(text));
   }
 }
-export async function selectLocalInspector(port){
+async function readLocalTargets(port){
   const base=localBase(port);
   const res=await fetch(base+'/json/list',{redirect:'error',signal:AbortSignal.timeout(2000)});
   assert.ok(res.ok && res.body, 'fixture inspector did not return a document');
@@ -65,10 +66,38 @@ export async function selectLocalInspector(port){
     reader.releaseLock();
   }
   const entries=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size)));
-  return choose(entries,port);
+  assert.ok(Array.isArray(entries), 'fixture inspector target list must be an array');
+  return entries;
+}
+export async function selectLocalInspector(port){
+  return choose(await readLocalTargets(port),port);
+}
+function startupOnly(entries){
+  return entries.filter(t=>t?.type==='page').every(t=>{
+    if(!t.url || t.url==='about:blank')return true;
+    if(t.webSocketDebuggerUrl)return false;
+    try{
+      const url=new URL(t.url);
+      return nativeOrigins.has(origin(url)) && !url.username && !url.password;
+    }catch {return false;}
+  });
+}
+export async function waitForLocalInspector(port,waitMs=15000){
+  assert.ok(Number.isInteger(waitMs) && waitMs>=0 && waitMs<=15000);
+  const end=performance.now()+waitMs;
+  for(;;){
+    const entries=await readLocalTargets(port);
+    // The owned WebView2 can bind its inspector before publishing the page.
+    // Retry only empty/blank or an otherwise valid page with no socket yet.
+    // Never wait through a wrong debugger URL or accept an extra ready page.
+    if(!startupOnly(entries))return choose(entries,port);
+    const left=end-performance.now();
+    assert.ok(left>0,'native inspector started but did not publish a ready fixture page');
+    await sleep(Math.min(125,left));
+  }
 }
 async function probe(port){
-  const page=await selectLocalInspector(port);
+  const page=await waitForLocalInspector(port);
   const socket=new WebSocket(page.webSocketDebuggerUrl);
   let next=0;
   const listeners=new Map();
