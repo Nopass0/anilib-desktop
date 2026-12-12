@@ -88,3 +88,33 @@ $env:ANILIB_SMOKE_MP4 = 'C:\path\sample.mp4'
 $env:GPUI_DISABLE_DIRECT_COMPOSITION = '1'
 cargo test --locked --bin anilib-native -- --ignored --test-threads=1
 ```
+
+
+### Локальная проверка смены источника
+
+Проверка Windows в Media Foundation открывает два синтетических MP4 разных
+разрешений через штатный локальный HTTP-плеер. При смене источника текущая
+позиция передаётся без округления до секунды; сохранённая история используется
+только при обычном открытии без снимка предыдущего источника. Тест проверяет
+позицию около 4,375 с и сохранение паузы. Это не проверка авторизованного CDN,
+живых переводов, клика по меню качества или попиксельного совпадения с Tauri.
+
+
+### Native Windows quality-menu fixture
+
+On the draft quality branch, the Windows check opens the regular GPUI watch
+scene with disposable local 54p/90p clips. It sends Windows pointer input to the
+rendered button and menu row after verifying ownership of the fixture window.
+The test requires the high-resolution native frame, the prior fractional
+position, and a paused player, then checks playback at 1.5×. An artifact captures the actual
+foreground client area before and after the switch. This fixture does not use
+a personal account, a live CDN, or a Tauri reference window.
+
+With `ANILIB_NATIVE_AUDIO_METER=1`, the same test optionally checks peaks
+from its own active stereo Windows audio session. It looks for a right-channel
+signal after the quality change, then presses the app's own mute control and
+looks for silence while video plays. It never records audio or reads the
+device-wide mix. An unavailable render endpoint, ambiguous session, or
+inconclusive measurements produce `ANILIB_AUDIO_SESSION_UNVERIFIED`; the
+quality-menu result alone does not establish audio output. A positive meter
+result checks the software session, not speakers or headphones.

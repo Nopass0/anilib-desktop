@@ -80,6 +80,9 @@ pub(super) struct Preferences {
 impl Preferences {
     pub fn for_current_user() -> Self { Self::new(settings_path()) }
 
+    #[cfg(all(test, windows))]
+    pub(super) fn ephemeral() -> Self { Self::new(None) }
+
     fn new(path: Option<PathBuf>) -> Self {
         Self { path, latest: Arc::new(AtomicU64::new(0)), lock: Arc::new(Mutex::new(())) }
     }

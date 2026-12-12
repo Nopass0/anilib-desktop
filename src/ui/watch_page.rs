@@ -27,6 +27,8 @@ pub(super) struct Media {
     manager: Option<Arc<MediaManager>>,
     started: Arc<tokio::sync::OnceCell<()>>,
     pub(super) records: Arc<tokio::sync::OnceCell<super::personal::Records>>,
+    #[cfg(all(test, windows))]
+    quality_fixture: Option<Arc<quality_fixture::Sources>>,
 }
 
 impl Media {
@@ -47,6 +49,8 @@ impl Media {
             }),
             started: Arc::new(tokio::sync::OnceCell::new()),
             records: Arc::new(tokio::sync::OnceCell::new()),
+            #[cfg(all(test, windows))]
+            quality_fixture: None,
         }
     }
 
@@ -169,6 +173,10 @@ async fn remote_source(api: &AnimeApi, source: &Source) -> AppResult<String> {
 }
 
 async fn open_source(api: &AnimeApi, media: &Media, source: Source) -> AppResult<String> {
+    #[cfg(all(test, windows))]
+    if let Some(fixture) = &media.quality_fixture {
+        return fixture.resolve(&source);
+    }
     let remote = remote_source(api, &source).await?;
     let manager = media.manager().await?;
     manager
@@ -470,7 +478,6 @@ impl WindowState {
         {
             self.movie = None;
             if let Some(presentation) = presentation {
-                page.start = Some(presentation.position);
                 page.presentation = Some(presentation);
             }
         }
@@ -821,6 +828,10 @@ impl WindowState {
     }
 }
 
+#[cfg(all(test, windows))]
+mod quality_fixture;
+#[cfg(windows)]
+mod resume_position;
 #[cfg(windows)]
 mod surface;
 #[cfg(windows)]

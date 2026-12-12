@@ -37,7 +37,7 @@ use windows::{
     core::{HSTRING, PCWSTR, PROPVARIANT, implement, w},
 };
 
-use super::{Content, WatchPage, WindowState};
+use super::{Content, WatchPage, WindowState, resume_position};
 use crate::ui::{
     Palette, Route,
     chrome::{icon, tooltip},
@@ -83,7 +83,7 @@ struct Playback {
 
 #[derive(Clone, Copy)]
 pub(super) struct SourcePresentation {
-    pub(super) position: u32,
+    position: f64,
     volume: f32,
     muted: bool,
     playing: bool,
@@ -160,6 +160,44 @@ impl Movie {
             self.player
                 .SetPosition(&MFP_POSITIONTYPE_100NS, &PROPVARIANT::from(ticks))
         };
+    }
+
+    fn start(&mut self, source: Option<SourcePresentation>, history: Option<u32>, autoplay: bool) {
+        self.started = true;
+        if let Some(position) = resume_position::for_ready_source(
+            source.map(|state| state.position),
+            history,
+            self.state.duration,
+        ) {
+            self.seek(position);
+        }
+        // Media Foundation defaults to paused; only restore playing when the
+        // source snapshot (or a fresh route's preference) requests it.
+        unsafe {
+            let _ = self.player.UpdateVideo();
+            if let Some(state) = source {
+                let _ = self.player.SetVolume(state.volume);
+                let _ = self.player.SetMute(state.muted);
+                let _ = self.player.SetBalance(state.balance);
+                let _ = self.player.SetRate(state.rate);
+            }
+            if source.map_or(autoplay, |state| state.playing) {
+                let _ = self.player.Play();
+            }
+        }
+    }
+
+    fn presentation(&self) -> Option<SourcePresentation> {
+        // A second switch while the newly opened source is not started yet
+        // must retain the previous ready source's snapshot, not zero.
+        (self.started && self.state.duration > 0.0).then_some(SourcePresentation {
+            position: self.state.position,
+            volume: self.state.volume,
+            muted: self.state.muted,
+            playing: self.state.playing,
+            rate: self.state.rate,
+            balance: self.state.balance,
+        })
     }
 
     fn refresh(&mut self) {
@@ -448,28 +486,7 @@ impl WindowState {
         movie.refresh();
         let starting = !movie.started;
         if starting {
-            movie.started = true;
-            if let Some(start) = page
-                .start
-                .filter(|start| f64::from(*start) < movie.state.duration)
-            {
-                movie.seek(f64::from(start));
-            }
-            let _ = unsafe { movie.player.UpdateVideo() };
-            if let Some(presentation) = page.presentation {
-                unsafe {
-                    let _ = movie.player.SetVolume(presentation.volume);
-                    let _ = movie.player.SetMute(presentation.muted);
-                    let _ = movie.player.SetBalance(presentation.balance);
-                    let _ = movie.player.SetRate(presentation.rate);
-                }
-            }
-            if page
-                .presentation
-                .map_or(self.playback.autoplay, |state| state.playing)
-            {
-                let _ = unsafe { movie.player.Play() };
-            }
+            movie.start(page.presentation, page.start, self.playback.autoplay);
         }
         if movie.state.position.floor() != previous.position.floor()
             || movie.state.duration != previous.duration
@@ -528,14 +545,7 @@ impl WindowState {
     pub(super) fn video_presentation(&mut self) -> Option<SourcePresentation> {
         let movie = self.movie.as_mut()?;
         movie.refresh();
-        (movie.state.duration > 0.0).then_some(SourcePresentation {
-            position: movie.state.position as u32,
-            volume: movie.state.volume,
-            muted: movie.state.muted,
-            playing: movie.state.playing,
-            rate: movie.state.rate,
-            balance: movie.state.balance,
-        })
+        movie.presentation()
     }
 
     fn save_playback(&self, playback: Playback, mark: bool) {
@@ -745,7 +755,7 @@ impl WindowState {
                     .gap_1()
                     .child(menu_label("Качество", p))
                     .children(options.into_iter().map(|(index, source)| {
-                        menu_option(
+                        let row = menu_option(
                             ("choose-quality", index),
                             format!("{}p", source.quality.quality),
                             index == page.selected,
@@ -754,7 +764,12 @@ impl WindowState {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.dismiss_player_menu(cx);
                             s.choose_source(index, cx);
-                        }))
+                        }));
+                        #[cfg(test)]
+                        let row = row.when(source.quality.quality == 90, |row| {
+                            row.relative().child(quality_window_smoke::record_hitbox(1))
+                        });
+                        row
                     }))
             }
             PlayerMenu::Speed => div()
@@ -767,7 +782,7 @@ impl WindowState {
                         .into_iter()
                         .enumerate()
                         .map(|(index, speed)| {
-                            menu_option(
+                            let row = menu_option(
                                 ("choose-speed", index),
                                 format!("{speed}×"),
                                 (playback.rate - speed).abs() < 0.01,
@@ -782,7 +797,12 @@ impl WindowState {
                                         s.dismiss_player_menu(cx);
                                     }
                                 },
-                            ))
+                            ));
+                            #[cfg(test)]
+                            let row = row.when(speed == quality_window_smoke::TEST_RATE, |row| {
+                                row.relative().child(quality_window_smoke::record_hitbox(8))
+                            });
+                            row
                         }),
                 ),
             PlayerMenu::Audio => {
@@ -800,9 +820,14 @@ impl WindowState {
                             .child("Громкость")
                             .child(format!("{volume}%")),
                     )
-                    .child(slider(playback.volume, p, cx, false))
-                    .child(
-                        menu_option(
+                    .child({
+                        let level = slider(playback.volume, p, cx, false);
+                        #[cfg(test)]
+                        let level = level.relative().child(quality_window_smoke::record_hitbox(3));
+                        level
+                    })
+                    .child({
+                        let mute = menu_option(
                             "mute-in-menu",
                             if playback.muted {
                                 "Включить звук"
@@ -816,8 +841,11 @@ impl WindowState {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.toggle_mute();
                             cx.notify();
-                        })),
-                    )
+                        }));
+                        #[cfg(test)]
+                        let mute = mute.relative().child(quality_window_smoke::record_hitbox(5));
+                        mute
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -830,7 +858,7 @@ impl WindowState {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(index, (pan, label))| {
-                                    menu_option(
+                                    let row = menu_option(
                                         ("video-balance", index),
                                         label.into(),
                                         (balance - pan).abs() < 0.01,
@@ -845,7 +873,14 @@ impl WindowState {
                                                 cx.notify();
                                             }
                                         },
-                                    ))
+                                    ));
+                                    #[cfg(test)]
+                                    let row = if index == 2 {
+                                        row.relative().child(quality_window_smoke::record_hitbox(4))
+                                    } else {
+                                        row
+                                    };
+                                    row
                                 }),
                         ),
                     )
@@ -997,15 +1032,20 @@ impl WindowState {
                         "Следующая серия",
                         adjacent(1),
                     ))
-                    .child(control(
-                        "video-mute",
-                        volume_glyph,
-                        volume_label,
-                        p,
-                        ready,
-                        cx,
-                        |s, _, _| s.toggle_mute(),
-                    ))
+                    .child({
+                        let button = control(
+                            "video-mute",
+                            volume_glyph,
+                            volume_label,
+                            p,
+                            ready,
+                            cx,
+                            |s, _, _| s.toggle_mute(),
+                        );
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(6));
+                        button
+                    })
                     .when(width >= 500.0, |row| {
                         row.child(volume.w(px(60.0)).flex_none())
                     })
@@ -1016,8 +1056,7 @@ impl WindowState {
                     )))
                     .child(div().flex_1())
                     .when_some(page.selected_quality(), |controls, quality| {
-                        controls.child(
-                            div()
+                        let button = div()
                                 .id("video-quality")
                                 .tab_stop(true)
                                 .cursor_pointer()
@@ -1031,37 +1070,45 @@ impl WindowState {
                                 .child(format!("{quality}p"))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.toggle_player_menu(PlayerMenu::Quality, cx);
-                                })),
-                        )
+                                }));
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(0));
+                        controls.child(button)
                     })
                     .when(ready, |controls| {
-                        controls.child(
-                            div()
-                                .id("video-speed")
-                                .tab_stop(true)
-                                .cursor_pointer()
-                                .px_2()
-                                .h(px(32.0))
-                                .flex()
-                                .items_center()
-                                .rounded_md()
-                                .hover(|b| b.bg(rgb(0x303035)))
-                                .tooltip(tooltip("Скорость воспроизведения", p))
-                                .child(format!("{}×", state.rate))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.toggle_player_menu(PlayerMenu::Speed, cx)
-                                })),
-                        )
+                        let button = div()
+                            .id("video-speed")
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .px_2()
+                            .h(px(32.0))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .hover(|b| b.bg(rgb(0x303035)))
+                            .tooltip(tooltip("Скорость воспроизведения", p))
+                            .child(format!("{}×", state.rate))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.toggle_player_menu(PlayerMenu::Speed, cx)
+                            }));
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(7));
+                        controls.child(button)
                     })
-                    .child(control(
-                        "video-audio",
-                        "audio",
-                        "Настройки звука",
-                        p,
-                        ready,
-                        cx,
-                        |s, _, cx| s.toggle_player_menu(PlayerMenu::Audio, cx),
-                    ))
+                    .child({
+                        let button = control(
+                            "video-audio",
+                            "audio",
+                            "Настройки звука",
+                            p,
+                            ready,
+                            cx,
+                            |s, _, cx| s.toggle_player_menu(PlayerMenu::Audio, cx),
+                        );
+                        #[cfg(test)]
+                        let button = button.relative().child(quality_window_smoke::record_hitbox(2));
+                        button
+                    })
                     .when(width >= 550.0, |row| {
                         row.child(control(
                             "video-theater",
@@ -1319,6 +1366,9 @@ fn slider(portion: f32, p: Palette, cx: &Context<WindowState>, seek: bool) -> Di
 }
 
 #[cfg(test)]
+mod quality_window_smoke;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use anilib_native::{
@@ -1332,7 +1382,7 @@ mod tests {
         },
     };
 
-    fn wait_for(predicate: impl Fn() -> bool) {
+    fn wait_for(mut predicate: impl FnMut() -> bool) {
         let start = Instant::now();
         while !predicate() {
             assert!(
@@ -1502,6 +1552,80 @@ mod tests {
             "video pixels and the GPUI control overlay must both be visible (video={}, panel={:#08x})",
             seen_video.load(Ordering::Relaxed), frame_color.load(Ordering::Relaxed)
         );
+    }
+
+    #[test]
+    fn quality_swap_keeps_fractional_position_and_paused_state() {
+        use super::super::{open_source, quality_fixture};
+        use anilib_native::{auth::TokenStore, net::{ApiClient, ApiConfig}};
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (media, [low_source, high_source]) = runtime.block_on(quality_fixture::media(temp.path())).unwrap();
+        // Even an accidental remote resolution cannot use a production endpoint.
+        let api = anilib_native::api::AnimeApi::new(Arc::new(ApiClient::new(
+            ApiConfig { base_url: "http://127.0.0.1:0".into(), retries: 0, ..Default::default() },
+            Arc::new(TokenStore::memory(None)),
+        ).unwrap()));
+        let low = runtime.block_on(open_source(&api, &media, low_source.clone())).unwrap();
+        let high = runtime.block_on(open_source(&api, &media, high_source)).unwrap();
+        let mut different_player = low_source.clone();
+        different_player.player_id += 1;
+        assert!(runtime.block_on(open_source(&api, &media, different_player)).is_err());
+        let mut different_team = low_source;
+        different_team.team = String::from("other fixture team");
+        assert!(runtime.block_on(open_source(&api, &media, different_team)).is_err());
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap(); }
+        let parent = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_POPUP,
+                0, 0, 320, 180, None, None, HINSTANCE::default(), None,
+            ).unwrap()
+        };
+        let open = |url: &str, width: i32, height: i32| {
+            let bounds = [0, 0, 320, 180];
+            let (window, player, events) = open_video(parent, bounds, url).unwrap();
+            let mut movie = Movie {
+                window, player, bounds, region: VideoRegion::default(), events,
+                created: Instant::now(), started: false, state: Playback::default(),
+                last_saved: None, scrub: None, poll: None,
+            };
+            let mut size = windows::Win32::Foundation::SIZE::default();
+            wait_for(|| {
+                assert_eq!(movie.events.error.load(Ordering::Acquire), 0);
+                if !movie.events.ready.load(Ordering::Acquire) { return false; }
+                movie.refresh();
+                movie.state.duration > 8.0
+                    && unsafe { movie.player.GetNativeVideoSize(Some(&mut size), None) }.is_ok()
+            });
+            assert_eq!((size.cx, size.cy), (width, height));
+            movie
+        };
+        let mut first = open(&low, 96, 54);
+        first.start(None, None, false);
+        first.seek(4.375);
+        wait_for(|| {
+            first.refresh();
+            (4.30..4.45).contains(&first.state.position)
+        });
+        let snapshot = first.presentation().unwrap();
+        assert!(!snapshot.playing);
+        drop(first);
+
+        let mut second = open(&high, 160, 90);
+        assert!(second.presentation().is_none());
+        second.start(Some(snapshot), Some(1), true);
+        wait_for(|| {
+            second.refresh();
+            (second.state.position - snapshot.position).abs() < 0.08
+        });
+        std::thread::sleep(Duration::from_millis(250));
+        second.refresh();
+        assert!(!second.state.playing);
+        assert!((second.state.position - snapshot.position).abs() < 0.08);
+        drop(second);
+        unsafe { DestroyWindow(parent).unwrap(); CoUninitialize(); }
     }
 
     #[test]
