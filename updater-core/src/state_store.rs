@@ -856,13 +856,47 @@ mod tests {
             assert_eq!(reopened.active().unwrap(), (active_slot, &version));
             assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
             assert_eq!(fs::read(inactive.join("marker")).unwrap(), b"next");
-            // Do not start an installer. Prove the known-good executable is
-            // still startable on this OS following the journal transition.
-            assert!(Command::new(active.join(name))
+            // Run the slot actually selected by the reopened journal. In the
+            // good case this is B, not the original slot A.
+            let selected = reopened.slot_path(active_slot).unwrap();
+            assert!(Command::new(selected.join(name))
                 .args(["--exact", "state_store::tests::readiness_pipe_child"])
                 .env_remove("ANILIB_TEST_PRIVATE_PIPE_MODE")
                 .stdout(Stdio::null()).stderr(Stdio::null())
                 .status().unwrap().success());
+
+            if mode == "good" {
+                // The next stage targets A. Simulate a real spawn failure
+                // without replacing a file or running an installer.
+                assert_eq!(reopened.stage(payload("1.2.0", 6), 15).unwrap(), Slot::A);
+                let next = PreparedTrial::begin(
+                    &mut reopened, Instant::now(), Duration::from_secs(15)
+                ).unwrap();
+                assert_eq!(next.plan().slot, Slot::A);
+                let missing = active.join("no-second-candidate.exe");
+                let error = match next.record_spawn_result(Command::new(missing).spawn()) {
+                    Err(error) => error,
+                    Ok((trial, child)) => {
+                        drop(Reap(child));
+                        let _ = trial.cancel();
+                        panic!("disposable missing slot unexpectedly launched");
+                    }
+                };
+                assert!(matches!(error, TrialError::Spawn(e) if e.kind() == io::ErrorKind::NotFound));
+                drop(reopened);
+                let mut restored = fixture.open();
+                assert!(!restored.recover_interrupted().unwrap());
+                assert_eq!(restored.active().unwrap(), (Slot::B, &version));
+                assert!(matches!(restored.stage(payload("1.2.0", 6), 15),
+                    Err(Error::Plan(PlanError::Replay))));
+                assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
+                assert_eq!(fs::read(selected.join("marker")).unwrap(), b"next");
+                assert!(Command::new(restored.slot_path(Slot::B).unwrap().join(name))
+                    .args(["--exact", "state_store::tests::readiness_pipe_child"])
+                    .env_remove("ANILIB_TEST_PRIVATE_PIPE_MODE")
+                    .stdout(Stdio::null()).stderr(Stdio::null())
+                    .status().unwrap().success());
+            }
         }
     }
 
