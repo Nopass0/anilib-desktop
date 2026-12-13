@@ -594,6 +594,27 @@ mod tests {
         }
     }
 
+    // Fixture-only readiness after a required local profile round trip.
+    // Neither the updater protocol nor a window appearing establishes this;
+    // the actual Tauri app has not been wired to send this signal.
+    const TRIAL_PROFILE: &[u8] = br#"{"version":1}"#;
+    const TRIAL_ROUND_TRIP: &[u8] = b"fixture-ready-v1";
+
+    fn check_trial_fixture_profile() -> io::Result<()> {
+        let profile = fs::read("fixture-settings.json")?;
+        if profile != TRIAL_PROFILE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "fixture settings not ready"));
+        }
+        let mut out = OpenOptions::new().write(true).create_new(true).open("fixture-roundtrip")?;
+        out.write_all(TRIAL_ROUND_TRIP)?;
+        out.sync_all()?;
+        drop(out);
+        if fs::read("fixture-roundtrip")? != TRIAL_ROUND_TRIP {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "fixture round trip failed"));
+        }
+        Ok(())
+    }
+
     // Binary stderr is reserved for the private inherited response in this
     // fixture only; the normal test harness prints progress to stdout.
     #[test]
@@ -604,6 +625,8 @@ mod tests {
         let mut input = io::stdin().lock();
         input.read_exact(&mut nonce).unwrap();
         if mode == "wrong" { nonce[0] ^= 1; }
+        let profile_ready = !mode.starts_with("profile-") || check_trial_fixture_profile().is_ok();
+        let send_proof = mode != "empty" && profile_ready;
         {
             #[cfg(unix)]
             let mut pipe = {
@@ -626,10 +649,10 @@ mod tests {
                 unsafe { File::from_raw_handle(handle) }
             };
             let proof = encode_response(&nonce);
-            if mode != "empty" {
+            if send_proof {
                 pipe.write_all(&proof[..7]).unwrap();
             }
-            if !matches!(mode.as_str(), "empty" | "truncated" | "held-pipe") {
+            if send_proof && !matches!(mode.as_str(), "truncated" | "held-pipe") {
                 pipe.write_all(&proof[7..]).unwrap();
             }
             if mode == "suffix" { pipe.write_all(&[0]).unwrap(); }
@@ -662,11 +685,12 @@ mod tests {
             }
         }
 
-        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect", "reader-error", "exited-open-queue"].into_iter()
+        let modes = ["good", "wrong", "suffix", "exited", "empty", "truncated", "held-pipe", "held-full-pipe", "reader-disconnect", "reader-error", "exited-open-queue",
+                     "profile-ready", "profile-invalid", "profile-write-blocked"].into_iter()
             .chain(cfg!(windows).then_some("blocked-rollback"))
             .chain(cfg!(windows).then_some("blocked-confirm"));
         for mode in modes {
-            let unicode_path = matches!(mode, "good" | "reader-error");
+            let unicode_path = matches!(mode, "good" | "reader-error") || mode.starts_with("profile-");
             let fixture = if unicode_path {
                 Fixture::with_prefix("AniLib пробная версия")
             } else {
@@ -696,7 +720,15 @@ mod tests {
                 "exited-open-queue" => "exited",
                 other => other,
             };
+            let trial_profile = fixture.0.join("профиль пробы");
+            fs::create_dir(&trial_profile).unwrap();
+            let original_profile: &[u8] = if mode == "profile-invalid" { b"invalid profile" } else { TRIAL_PROFILE };
+            fs::write(trial_profile.join("fixture-settings.json"), original_profile).unwrap();
+            if mode == "profile-write-blocked" {
+                fs::create_dir(trial_profile.join("fixture-roundtrip")).unwrap();
+            }
             let spawned = Command::new(inactive.join(name))
+                .current_dir(&trial_profile)
                 .args(["--exact", "state_store::tests::readiness_pipe_child"])
                 .env("ANILIB_TEST_PRIVATE_PIPE_MODE", child_mode)
                 .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
@@ -800,7 +832,7 @@ mod tests {
                 trial.bind(&mut child.0).wait_for_response(&events_rx, Duration::from_secs(2))
             } else {
                 let mut bound = trial.bind(&mut child.0);
-                if mode == "empty" {
+                if matches!(mode, "empty" | "profile-invalid" | "profile-write-blocked") {
                     assert!(bytes.is_empty());
                 } else {
                     if mode == "truncated" {
@@ -816,7 +848,7 @@ mod tests {
                 bound.finish_at_eof(Instant::now())
             };
             match mode {
-                "good" => outcome.unwrap(),
+                "good" | "profile-ready" => outcome.unwrap(),
                 "exited" | "exited-open-queue" => assert!(matches!(outcome, Err(TrialError::Exited))),
                 "reader-disconnect" => {
                     assert!(matches!(outcome, Err(TrialError::Transport(ref error))
@@ -829,7 +861,7 @@ mod tests {
                         && error.to_string() == "test reader stopped before EOF"));
                     assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
                 }
-                "empty" | "truncated" => {
+                "empty" | "truncated" | "profile-invalid" | "profile-write-blocked" => {
                     assert!(matches!(outcome, Err(TrialError::Readiness(ReadinessError::Eof))));
                     assert_eq!(store.active().unwrap(), (Slot::A, &version("1.0.0")));
                 }
@@ -842,6 +874,13 @@ mod tests {
             }
             drop(child);
             drop(store);
+            assert_eq!(fs::read(trial_profile.join("fixture-settings.json")).unwrap(), original_profile);
+            let round_trip = trial_profile.join("fixture-roundtrip");
+            match mode {
+                "profile-ready" => assert_eq!(fs::read(round_trip).unwrap(), TRIAL_ROUND_TRIP),
+                "profile-write-blocked" => assert!(round_trip.is_dir()),
+                _ => assert!(!round_trip.exists()),
+            }
             let mut reopened = fixture.open();
             #[cfg(windows)]
             if matches!(mode, "blocked-rollback" | "blocked-confirm") {
@@ -851,8 +890,9 @@ mod tests {
                 assert!(reopened.recover_interrupted().unwrap());
             }
             assert!(!reopened.recover_interrupted().unwrap());
-            let version = version(if mode == "good" { "1.1.0" } else { "1.0.0" });
-            let active_slot = if mode == "good" { Slot::B } else { Slot::A };
+            let commits = matches!(mode, "good" | "profile-ready");
+            let version = version(if commits { "1.1.0" } else { "1.0.0" });
+            let active_slot = if commits { Slot::B } else { Slot::A };
             assert_eq!(reopened.active().unwrap(), (active_slot, &version));
             assert_eq!(fs::read(active.join("marker")).unwrap(), b"good");
             assert_eq!(fs::read(inactive.join("marker")).unwrap(), b"next");
