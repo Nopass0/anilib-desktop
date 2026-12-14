@@ -103,8 +103,8 @@ impl Preferences {
             playback: value.map(|prefs| PlaybackPreferences {
                 quality: prefs.playback.quality.clamp(360, 2160),
                 seek_step: prefs.playback.seek_step.clamp(5, 60),
-                stream_connections: prefs.playback.stream_connections.clamp(2, 16),
-                video_cache_gb: prefs.playback.video_cache_gb.clamp(1, 100),
+                stream_connections: super::tuning_steps::CONNECTIONS.restore(u32::from(prefs.playback.stream_connections)) as u8,
+                video_cache_gb: super::tuning_steps::CACHE_GIB.restore(prefs.playback.video_cache_gb),
                 ..prefs.playback
             }).unwrap_or_default(),
         }
@@ -173,6 +173,33 @@ mod tests {
         let new = Preferences::new(Some(file)).load();
         assert_eq!(new.theme.id, "kyoto");
         assert!(new.reduce_motion);
+    }
+
+    #[test]
+    fn legacy_tuning_survives_an_unrelated_save_and_new_steps_reload() {
+        use super::super::tuning_steps::{CACHE_GIB, CONNECTIONS, Step};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let old_bytes = br#"{"version":1,"theme":"dark","playback":{"stream_connections":16,"video_cache_gb":1}}"#;
+        fs::write(&path, old_bytes).unwrap();
+        let preferences = Preferences::new(Some(path.clone()));
+        let loaded = preferences.load();
+        assert_eq!(fs::read(&path).unwrap(), old_bytes);
+        assert_eq!((loaded.playback.stream_connections, loaded.playback.video_cache_gb), (16, 1));
+
+        preferences.save_if_current(preferences.new_write(), themes::by_id("kyoto").unwrap(),
+                                    true, loaded.playback).unwrap();
+        let mut restored = Preferences::new(Some(path.clone())).load().playback;
+        assert_eq!((restored.stream_connections, restored.video_cache_gb), (16, 1));
+        restored.stream_connections = CONNECTIONS.edit(16, Step::Lower).unwrap() as u8;
+        restored.video_cache_gb = CACHE_GIB.edit(1, Step::Raise).unwrap();
+        assert_eq!((restored.stream_connections, restored.video_cache_gb), (12, 2));
+        restored.stream_connections = 1;
+        restored.video_cache_gb = 11;
+        preferences.save_if_current(preferences.new_write(), loaded.theme, true, restored).unwrap();
+        let restored = Preferences::new(Some(path)).load().playback;
+        assert_eq!((restored.stream_connections, restored.video_cache_gb), (1, 11));
     }
 
     #[test]

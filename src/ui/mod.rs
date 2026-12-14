@@ -9,6 +9,8 @@ mod icons;
 mod pages;
 mod posters;
 mod routing;
+mod settings_tuning;
+mod tuning_steps;
 mod prefs;
 mod theme_presets;
 mod themes;

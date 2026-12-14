@@ -182,6 +182,11 @@ impl Asset {
         }))
     }
 
+    #[cfg(test)]
+    pub(crate) fn available_connections_for_test(&self) -> usize {
+        self.connections.available_permits()
+    }
+
     /// File size in bytes.
     pub fn total(&self) -> u64 {
         self.total

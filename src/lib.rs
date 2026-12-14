@@ -13,3 +13,7 @@ pub use engine::{mt, parallax};
 #[cfg(test)]
 #[path = "ui/caption_geometry.rs"]
 mod caption_geometry;
+
+#[cfg(test)]
+#[path = "ui/tuning_steps.rs"]
+mod tuning_steps;
