@@ -32,6 +32,14 @@ export function locationOf(t,mode) {
   url.hash='/settings'+(mode==='default'?'':`?fixture=${mode}`);
   return url.href;
 }
+export const fixtureVisits = Object.freeze(['default', 'available', 'withdrawn', 'available', 'unknown', 'default']);
+
+export function verifyDocumentOrigin(first, current) {
+  assert.ok(Number.isFinite(current) && current > 0, 'missing fixture document time origin');
+  if (first !== undefined) assert.equal(current, first, 'fixture unexpectedly reloaded');
+  return current;
+}
+
 export function validate({text,controls,body},mode){
   assert.equal(controls,0);
   if(mode!=='available'){
@@ -127,7 +135,8 @@ async function probe(port){
   };
   try {
     await cdp('Page.enable');
-    for(const mode of ['default','available','withdrawn','unknown']){
+    let documentOrigin;
+    for(const mode of fixtureVisits){
       const expected=locationOf(page,mode);
       const nav=await cdp('Page.navigate',{url:expected});
       assert.ok(!nav.errorText,'local fixture navigation must succeed');
@@ -139,7 +148,7 @@ async function probe(port){
           const ready=document.querySelector('main h1') || document.querySelector('h1');
           const notice=document.querySelector('aside[role="status"][aria-label="Версия AniLib"]');
           const body=document.body?.innerText??'';
-          return {current,ready:Boolean(ready),fixture:document.querySelector('[data-ani-offline-mode]')?.dataset.aniOfflineMode,text:notice?.innerText??null,
+          return {current,documentOrigin:performance.timeOrigin,ready:Boolean(ready),fixture:document.querySelector('[data-ani-offline-mode]')?.dataset.aniOfflineMode,text:notice?.innerText??null,
                   controls:notice?.querySelectorAll('button,a[href],form,input,select,textarea,[tabindex]').length??0,body};
         })()`});
         result=ev.result?.value;
@@ -148,6 +157,7 @@ async function probe(port){
         await new Promise(r=>setTimeout(r,125));
       }
       assert.ok(result,`settings fixture did not settle: ${mode}`);
+      documentOrigin=verifyDocumentOrigin(documentOrigin,result.documentOrigin);
       validate(result,mode);
       console.log(`WebView notice contract: ${mode} OK`);
     }

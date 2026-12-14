@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {choose,locationOf,validate,selectLocalInspector,waitForLocalInspector} from './probe-webview.mjs';
+import {choose,locationOf,validate,selectLocalInspector,waitForLocalInspector,fixtureVisits,verifyDocumentOrigin} from './probe-webview.mjs';
 const valid = {
  type:'page', url:'http://tauri.localhost/#/settings',
  webSocketDebuggerUrl:'ws://127.0.0.1:14781/devtools/page/ONLY_FIXTURE_1',
@@ -28,6 +28,16 @@ test('settings fixture state stays inside the hash of the same native origin',()
  assert.throws(()=>locationOf({...valid,url:'https://example.test/'},'available'));
  assert.throws(()=>locationOf(valid,'https://example.test/'));
 });
+test('withdrawal can be followed by another notice without reloading the fixture',()=>{
+ assert.deepEqual(fixtureVisits.slice(1,4),['available','withdrawn','available']);
+ assert.equal(fixtureVisits.at(-1),'default');
+ let origin;
+ for(const _ of fixtureVisits) origin=verifyDocumentOrigin(origin,1234.5);
+ assert.equal(origin,1234.5);
+ assert.throws(()=>verifyDocumentOrigin(origin,1234.6),/reloaded/);
+ assert.throws(()=>verifyDocumentOrigin(origin,undefined),/missing/);
+});
+
 test('available projection is informational only; default/withdrawn show no version',()=>{
  const text='Доступна версия 1.1.0\nСтабильный канал. Автоматическая установка выключена.';
  validate({text,controls:0,body:text},'available');

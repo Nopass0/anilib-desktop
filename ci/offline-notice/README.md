@@ -7,7 +7,9 @@ launcher opens a unique disposable WebView2 profile, validates the same-profile
 local inspector before inspecting the DOM, and removes the owned profile on exit.
 
 A successful job proves that only the available state shows an informational
-notice in that fixture. It does not prove production integration, native
+notice in that fixture. The probe returns to the available state after
+withdrawal, then returns to default, all in the same loaded document.
+It does not prove production integration, native
 installer behavior, or automatic updates. A missing Windows run is not a pass.
 
 Run the inspector helpers separately with
