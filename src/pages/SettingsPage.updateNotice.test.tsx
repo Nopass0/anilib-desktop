@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import fixture from "../../updater-core/tests/fixtures/notice-display.json";
@@ -58,5 +58,43 @@ it("withdraws the offline notice without discarding a pending ordinary settings 
     expect(writes).toHaveLength(1);
     expect(writes[0]?.[1]).toEqual({ settings: expect.objectContaining({ cacheLimitGb: 11 }) });
   });
+  expect(invoke.mock.calls.filter(([command]) => String(command).includes("update"))).toEqual([]);
+});
+
+it("can show a read-only notice while an ordinary settings request is already in flight", async () => {
+  let resolveWrite: ((value: unknown) => void) | undefined;
+  let pendingSettings: unknown;
+  invoke.mockImplementation(async (command: string, body?: { settings?: unknown }) => {
+    if (command !== "settings_set") return null;
+    pendingSettings = body?.settings;
+    return new Promise<unknown>((resolve) => { resolveWrite = resolve; });
+  });
+
+  function Fixture() {
+    const [available, setAvailable] = useState(false);
+    return (
+      <>
+        <button onClick={() => setAvailable(true)}>Показать тестовое уведомление</button>
+        <SettingsPage updateNotice={available ? fixture.available : fixture.unavailable} />
+      </>
+    );
+  }
+
+  renderApp(<Fixture />, { route: "/settings" });
+  const cache = await screen.findByRole("slider", { name: "Лимит кэша" });
+  fireEvent.change(cache, { target: { value: "16" } });
+  await waitFor(() => expect(resolveWrite).toEqual(expect.any(Function)));
+  expect(pendingSettings).toEqual(expect.objectContaining({ cacheLimitGb: 16 }));
+  fireEvent.click(screen.getByRole("button", { name: "Показать тестовое уведомление" }));
+
+  const notice = await screen.findByRole("status", { name: "Версия AniLib" });
+  expect(within(notice).getByText("Доступна версия 1.1.0")).toBeInTheDocument();
+  expect(within(notice).queryByRole("link")).not.toBeInTheDocument();
+  expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
+
+  await act(async () => { resolveWrite?.(pendingSettings); });
+  expect(cache).toHaveValue("16");
+  expect(notice).toBeInTheDocument();
+  expect(invoke.mock.calls.filter(([command]) => command === "settings_set")).toHaveLength(1);
   expect(invoke.mock.calls.filter(([command]) => String(command).includes("update"))).toEqual([]);
 });
