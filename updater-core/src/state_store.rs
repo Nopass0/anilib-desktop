@@ -1041,6 +1041,56 @@ mod tests {
     }
 
     #[test]
+    fn staged_updates_resume_across_reopen_and_rotate_both_slots() {
+        let fixture = Fixture::new();
+        let mut initial = fixture.initialize();
+        let slot_a = initial.slot_path(Slot::A).unwrap();
+        let slot_b = initial.slot_path(Slot::B).unwrap();
+        fs::create_dir(&slot_a).unwrap();
+        fs::create_dir(&slot_b).unwrap();
+        let marker_a = slot_a.join("fixture-marker");
+        let marker_b = slot_b.join("fixture-marker");
+        fs::write(&marker_a, b"release A").unwrap();
+        fs::write(&marker_b, b"release B").unwrap();
+
+        assert_eq!(initial.stage(payload("1.1.0", 5), 15).unwrap(), Slot::B);
+        drop(initial);
+
+        let mut reopened = fixture.open();
+        let staged = fs::read(fixture.0.join(STATE)).unwrap();
+        assert!(!reopened.recover_interrupted().unwrap());
+        assert_eq!(fs::read(fixture.0.join(STATE)).unwrap(), staged);
+        assert_eq!(reopened.active().unwrap(), (Slot::A, &version("1.0.0")));
+        let launch = reopened.start_trial().unwrap();
+        assert_eq!((launch.slot, launch.version), (Slot::B, version("1.1.0")));
+        reopened.confirm(&version("1.1.0")).unwrap();
+        drop(reopened);
+
+        let mut next = fixture.open();
+        assert_eq!(next.active().unwrap(), (Slot::B, &version("1.1.0")));
+        assert_eq!(next.inactive().unwrap(), Slot::A);
+        // Only the test host prepares the inactive image. The journal does
+        // not write either slot's contents or choose arbitrary paths.
+        fs::write(&marker_a, b"second release A").unwrap();
+        assert_eq!(next.stage(payload("1.2.0", 6), 15).unwrap(), Slot::A);
+        drop(next);
+
+        let mut final_trial = fixture.open();
+        assert!(!final_trial.recover_interrupted().unwrap());
+        assert_eq!(final_trial.active().unwrap(), (Slot::B, &version("1.1.0")));
+        let launch = final_trial.start_trial().unwrap();
+        assert_eq!((launch.slot, launch.version), (Slot::A, version("1.2.0")));
+        final_trial.confirm(&version("1.2.0")).unwrap();
+        drop(final_trial);
+
+        let final_state = fixture.open();
+        assert_eq!(final_state.active().unwrap(), (Slot::A, &version("1.2.0")));
+        assert_eq!(final_state.inactive().unwrap(), Slot::B);
+        assert_eq!(fs::read(marker_a).unwrap(), b"second release A");
+        assert_eq!(fs::read(marker_b).unwrap(), b"release B");
+    }
+
+    #[test]
     fn refuses_to_initialize_or_replace_changed_or_malformed_record() {
         let f = Fixture::new();
         assert!(matches!(StateStore::open(&f.0, Channel::Stable), Err(Error::Missing)));
