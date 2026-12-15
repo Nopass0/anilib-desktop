@@ -5,13 +5,14 @@ use gpui::{AnyElement, Context, KeyDownEvent, div, prelude::*, px, rgb};
 use super::{
     Palette, WindowState,
     chrome::text_button,
-    tuning_steps::{CACHE_GIB, CONNECTIONS, Range, Step},
+    tuning_steps::{CACHE_GIB, CONNECTIONS, SEEK_SECONDS, Range, Step},
 };
 
 #[derive(Clone, Copy)]
 pub(super) enum Setting {
     Connections,
     Cache,
+    Seek,
 }
 
 impl Setting {
@@ -19,6 +20,7 @@ impl Setting {
         match self {
             Self::Connections => CONNECTIONS,
             Self::Cache => CACHE_GIB,
+            Self::Seek => SEEK_SECONDS,
         }
     }
 
@@ -26,6 +28,7 @@ impl Setting {
         match self {
             Self::Connections => u32::from(state.playback.stream_connections),
             Self::Cache => state.playback.video_cache_gb,
+            Self::Seek => state.playback.seek_step,
         }
     }
 
@@ -36,6 +39,7 @@ impl Setting {
         match self {
             Self::Connections => state.playback.stream_connections = value as u8,
             Self::Cache => state.playback.video_cache_gb = value,
+            Self::Seek => state.playback.seek_step = value,
         }
         state.save_preferences(cx);
     }
@@ -50,6 +54,7 @@ pub(super) fn stepper(
     let (lower, raise, unit) = match setting {
         Setting::Connections => ("video-connections-lower", "video-connections-raise", ""),
         Setting::Cache => ("video-cache-lower", "video-cache-raise", " ГБ"),
+        Setting::Seek => ("playback-seek-lower", "playback-seek-raise", " с"),
     };
     let value = setting.current(state);
     let range = setting.range();

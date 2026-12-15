@@ -10,6 +10,7 @@ pub(super) struct Range {
 
 pub(super) const CONNECTIONS: Range = Range { min: 1, max: 12, legacy_min: 1, legacy_max: 16 };
 pub(super) const CACHE_GIB: Range = Range { min: 2, max: 100, legacy_min: 1, legacy_max: 100 };
+pub(super) const SEEK_SECONDS: Range = Range { min: 2, max: 60, legacy_min: 2, legacy_max: 60 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -66,7 +67,7 @@ mod tests {
 
     #[test]
     fn reaches_exactly_every_integer_in_the_tauri_ranges() {
-        for (range, min, max) in [(CONNECTIONS, 1, 12), (CACHE_GIB, 2, 100)] {
+        for (range, min, max) in [(CONNECTIONS, 1, 12), (CACHE_GIB, 2, 100), (SEEK_SECONDS, 2, 60)] {
             assert_eq!(range.edit(max, Step::First), Some(min));
             assert_eq!(range.edit(min, Step::Last), Some(max));
             let mut value = min;

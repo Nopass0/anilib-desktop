@@ -102,7 +102,7 @@ impl Preferences {
             reduce_motion: value.as_ref().is_some_and(|prefs| prefs.reduce_motion),
             playback: value.map(|prefs| PlaybackPreferences {
                 quality: prefs.playback.quality.clamp(360, 2160),
-                seek_step: prefs.playback.seek_step.clamp(5, 60),
+                seek_step: super::tuning_steps::SEEK_SECONDS.restore(prefs.playback.seek_step),
                 stream_connections: super::tuning_steps::CONNECTIONS.restore(u32::from(prefs.playback.stream_connections)) as u8,
                 video_cache_gb: super::tuning_steps::CACHE_GIB.restore(prefs.playback.video_cache_gb),
                 ..prefs.playback
@@ -200,6 +200,23 @@ mod tests {
         preferences.save_if_current(preferences.new_write(), loaded.theme, true, restored).unwrap();
         let restored = Preferences::new(Some(path)).load().playback;
         assert_eq!((restored.stream_connections, restored.video_cache_gb), (1, 11));
+    }
+
+    #[test]
+    fn seek_step_accepts_tauri_bounds_across_native_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let prefs = Preferences::new(Some(path.clone()));
+        let defaults = prefs.load();
+        assert_eq!(defaults.playback.seek_step, 10);
+        for requested in [2, 3, 60, 1, 90] {
+            let changed = PlaybackPreferences { seek_step: requested, ..defaults.playback };
+            prefs.save_if_current(prefs.new_write(), defaults.theme, false, changed).unwrap();
+            let restored = Preferences::new(Some(path.clone())).load().playback;
+            assert_eq!(restored.seek_step, requested.clamp(2, 60));
+            assert_eq!(restored.stream_connections, defaults.playback.stream_connections);
+            assert_eq!(restored.video_cache_gb, defaults.playback.video_cache_gb);
+        }
     }
 
     #[test]

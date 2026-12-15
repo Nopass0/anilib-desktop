@@ -426,17 +426,8 @@ impl WindowState {
                                     s.playback.autoplay_next = !s.playback.autoplay_next;
                                     s.save_preferences(cx);
                                 })).into_any_element()))
-                        .child(row("Перемотка стрелками", "",
-                            div().flex().gap_1().children([5, 10, 15, 30].map(|step| {
-                                div().id(("playback-step", step as usize)).tab_stop(true).rounded_md()
-                                    .px_2().py_1().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover))).cursor_pointer()
-                                    .when(self.playback.seek_step == step, |d| d.text_color(rgb(p.accent)))
-                                    .child(format!("{step} с"))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.playback.seek_step = step;
-                                        s.save_preferences(cx);
-                                    }))
-                            })).into_any_element())),
+                        .child(row("Шаг перемотки", "Для клавиш плеера.",
+                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Seek, p, cx))),
                     6 => card(glyph, (*name).into())
                         .child(row("Соединения для серии", "Параллельная загрузка фрагментов.",
                             super::settings_tuning::stepper(self, super::settings_tuning::Setting::Connections, p, cx)))
