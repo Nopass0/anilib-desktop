@@ -128,6 +128,7 @@ jobs:
           path: |
             target/avatar-smoke/A.png
             target/avatar-smoke/B.png
+            target/avatar-smoke/MISSING.png
             target/avatar-smoke/GUEST.png
             target/avatar-smoke/fixture.log
             target/avatar-smoke/window.log

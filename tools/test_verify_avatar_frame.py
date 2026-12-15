@@ -55,6 +55,24 @@ class NativeAvatarGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed at 36 pixels"):
             gate.verify_switch(left, shifted, self.size, box)
 
+    def test_missing_requires_both_initials_tile_and_centered_glyph(self):
+        bounds = (0, 0, 32, 32)
+        with self.assertRaisesRegex(ValueError, "no initials tile"):
+            gate.check_pixels(self.background, "MISSING", self.size, bounds)
+        disc = bytearray(bytes(gate.MISSING_BACKGROUND) * (32 * 32))
+        for i in range(32):
+            disc[i * 3:i * 3 + 3] = self.background[i * 3:i * 3 + 3]
+        with self.assertRaisesRegex(ValueError, "no light initials"):
+            gate.check_pixels(bytes(disc), "MISSING", self.size, bounds)
+        for y in range(14, 18):
+            for x in range(14, 18):
+                offset = (y * 32 + x) * 3
+                disc[offset:offset + 3] = bytes((244, 244, 245))
+        gate.check_pixels(bytes(disc), "MISSING", self.size, bounds)
+        disc[-3:] = bytes(gate.COLORS["B"])
+        with self.assertRaisesRegex(ValueError, "stale avatar"):
+            gate.check_pixels(bytes(disc), "MISSING", self.size, bounds)
+
     def test_verifies_current_avatar_and_omits_stale_avatar(self):
         a = bytes(gate.COLORS["A"]) * 350 + self.background[350 * 3 :]
         b = bytes(gate.COLORS["B"]) * 350 + self.background[350 * 3 :]

@@ -12,12 +12,14 @@ SIZE = (1360, 860)
 # are exclusive. Not a layout contract for arbitrary user windows.
 AVATAR_BOUNDS = (20, 64, 78, 122)
 COLORS = {"A": (225, 29, 72), "B": (14, 165, 233)}
+MISSING_BACKGROUND = (65, 65, 71)
+STATES = ("A", "B", "MISSING", "GUEST")
 
 
 def check_pixels(raw: bytes, state: str, size: tuple[int, int] = SIZE,
                  avatar_bounds: tuple[int, int, int, int] | None = None) -> None:
     """Raise ValueError for a blank image, invalid size, or wrong avatar state."""
-    if state not in ("A", "B", "GUEST"):
+    if state not in STATES:
         raise ValueError(f"unknown fixture state: {state}")
     if len(raw) != size[0] * size[1] * 3:
         raise ValueError("native surface has unexpected dimensions")
@@ -25,6 +27,23 @@ def check_pixels(raw: bytes, state: str, size: tuple[int, int] = SIZE,
         x0, y0, x1, y1 = avatar_bounds
         if not (0 <= x0 < x1 <= size[0] and 0 <= y0 < y1 <= size[1]):
             raise ValueError("fixture avatar region is outside the client area")
+    if state == "MISSING":
+        if avatar_bounds is None:
+            raise ValueError("missing-avatar fixture requires a client-relative region")
+        center = ((x0 + x1) // 2, (y0 + y1) // 2)
+        cx, cy = center
+        # The production initials tile has a neutral disc and a centered light
+        # glyph. Neither a blank circle nor the guest sign-in text is enough.
+        if sum(marker_mask(raw, MISSING_BACKGROUND, size[0], avatar_bounds)) < 800:
+            raise ValueError("MISSING: no initials tile background in the avatar region")
+        glyph = 0
+        for y in range(max(y0, cy - 10), min(y1, cy + 10)):
+            for x in range(max(x0, cx - 10), min(x1, cx + 10)):
+                offset = (y * size[0] + x) * 3
+                rgb = raw[offset:offset + 3]
+                glyph += min(rgb) >= 180 and max(rgb) - min(rgb) <= 12
+        if glyph < 12:
+            raise ValueError("MISSING: no light initials in the center of the avatar region")
     if len(set(raw)) < 16:
         raise ValueError("uniform or blank native surface")
     counts = Counter(zip(raw[0::3], raw[1::3], raw[2::3], strict=True))
@@ -89,7 +108,7 @@ def main() -> None:
     else:
         parser = argparse.ArgumentParser(description=check_pixels.__doc__)
         parser.add_argument("image", type=Path)
-        parser.add_argument("state", choices=("A", "B", "GUEST"))
+        parser.add_argument("state", choices=STATES)
         args = parser.parse_args()
         check_pixels(read_surface(args.image), args.state, avatar_bounds=AVATAR_BOUNDS)
 
