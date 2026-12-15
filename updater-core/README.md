@@ -29,7 +29,7 @@ The signed manifest is separate from Authenticode: it protects update validation
 cargo test --locked --manifest-path updater-core/Cargo.toml
 ```
 
-Tests use synthetic byte fixtures, a disposable signature key, and isolated persisted state. They also verify that expiry after a long download or a clock before issuance leaves the journal and both slots untouched. They exercise wrong signer and tampering, cross-channel and URL rejection, replay/downgrade, expiry, size/hash mismatch, and rollback after a recorded failed trial. No real release keys or accounts are used.
+Tests use synthetic byte fixtures, a disposable signature key, and isolated persisted state. The publisher CLI test checks that a mismatched pinned key leaves no output directory and that a detached release pair is accepted from issuance (inclusive) to expiry (exclusive), with the key-free verifier leaving its inputs unchanged. They also verify that expiry after a long download or a clock before issuance leaves the journal and both slots untouched. They exercise wrong signer and tampering, cross-channel and URL rejection, replay/downgrade, expiry, size/hash mismatch, and rollback after a recorded failed trial. No real release keys or accounts are used.
 
 ## Offline publisher and release validation
 
