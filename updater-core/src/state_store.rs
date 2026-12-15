@@ -1167,6 +1167,46 @@ mod tests {
         assert_eq!(store.stage(payload("1.1.0", 5), 15).unwrap(), Slot::B);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_blocked_trial_confirmation_recovers_last_confirmed_slot() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let f = Fixture::with_prefix("AniLib занятый журнал");
+        let mut store = f.initialize();
+        let a = store.slot_path(Slot::A).unwrap();
+        let b = store.slot_path(Slot::B).unwrap();
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("marker"), b"first A").unwrap();
+        fs::write(b.join("marker"), b"confirmed B").unwrap();
+        assert_eq!(store.stage(payload("1.1.0", 5), 15).unwrap(), Slot::B);
+        assert_eq!(store.start_trial().unwrap().slot, Slot::B);
+        store.confirm(&version("1.1.0")).unwrap();
+
+        fs::write(a.join("marker"), b"unconfirmed A").unwrap();
+        assert_eq!(store.stage(payload("1.2.0", 6), 15).unwrap(), Slot::A);
+        assert_eq!(store.start_trial().unwrap().slot, Slot::A);
+        let path = f.0.join(STATE);
+        let started = fs::read(&path).unwrap();
+        let deny_rename = OpenOptions::new().read(true).share_mode(0x1).open(&path).unwrap();
+        assert!(matches!(store.confirm(&version("1.2.0")), Err(Error::Io(_))));
+        assert_eq!(store.active().unwrap(), (Slot::B, &version("1.1.0")));
+        assert_eq!(fs::read(&path).unwrap(), started);
+        drop(deny_rename);
+        drop(store);
+
+        let mut reopened = f.open();
+        assert!(reopened.recover_interrupted().unwrap());
+        assert!(!reopened.recover_interrupted().unwrap());
+        assert_eq!(reopened.active().unwrap(), (Slot::B, &version("1.1.0")));
+        assert!(matches!(
+            reopened.stage(payload("1.2.0", 6), 15),
+            Err(Error::Plan(PlanError::Replay))
+        ));
+        assert_eq!(fs::read(a.join("marker")).unwrap(), b"unconfirmed A");
+        assert_eq!(fs::read(b.join("marker")).unwrap(), b"confirmed B");
+    }
+
     #[cfg(unix)]
     #[test]
     fn unsafe_slot_symlink_cannot_change_existing_state() {
