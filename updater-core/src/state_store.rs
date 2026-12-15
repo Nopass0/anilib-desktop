@@ -428,11 +428,15 @@ mod tests {
         let root = PathBuf::from(std::env::var_os("ANILIB_JOURNAL_TEST_ROOT").unwrap());
         if task == "locked" {
             assert!(matches!(StateStore::open(&root, Channel::Stable), Err(Error::Locked)));
-        } else if task == "interrupted" {
+        } else if task == "interrupted" || task == "interrupted-after-rotation" {
             let mut writer = StateStore::open(&root, Channel::Stable).unwrap();
             let launch = writer.start_trial().unwrap();
-            assert_eq!(launch.slot, Slot::B);
-            assert_eq!(launch.version, version("1.1.0"));
+            let (slot, release) = if task == "interrupted" {
+                (Slot::B, "1.1.0")
+            } else {
+                (Slot::A, "1.2.0")
+            };
+            assert_eq!((launch.slot, launch.version), (slot, version(release)));
             // Skip destructors; the OS must release the lock on process exit.
             std::process::exit(73);
         } else {
@@ -1088,6 +1092,41 @@ mod tests {
         assert_eq!(final_state.inactive().unwrap(), Slot::B);
         assert_eq!(fs::read(marker_a).unwrap(), b"second release A");
         assert_eq!(fs::read(marker_b).unwrap(), b"release B");
+    }
+
+    #[test]
+    fn interrupted_second_update_recovers_the_last_confirmed_slot() {
+        let fixture = Fixture::with_prefix("AniLib второй запуск");
+        let mut store = fixture.initialize();
+        let a = store.slot_path(Slot::A).unwrap();
+        let b = store.slot_path(Slot::B).unwrap();
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("marker"), b"initial A").unwrap();
+        fs::write(b.join("marker"), b"confirmed B").unwrap();
+        assert_eq!(store.stage(payload("1.1.0", 5), 15).unwrap(), Slot::B);
+        assert_eq!(store.start_trial().unwrap().slot, Slot::B);
+        store.confirm(&version("1.1.0")).unwrap();
+        assert_eq!(store.active().unwrap(), (Slot::B, &version("1.1.0")));
+
+        // Only the test host prepares the inactive slot, not the journal.
+        fs::write(a.join("marker"), b"unconfirmed A").unwrap();
+        assert_eq!(store.stage(payload("1.2.0", 6), 15).unwrap(), Slot::A);
+        drop(store);
+        assert_eq!(fixture.child("interrupted-after-rotation").code(), Some(73));
+
+        let mut reopened = fixture.open();
+        assert!(reopened.recover_interrupted().unwrap());
+        assert_eq!(reopened.active().unwrap(), (Slot::B, &version("1.1.0")));
+        let recovered = fs::read(fixture.0.join(STATE)).unwrap();
+        assert!(!reopened.recover_interrupted().unwrap());
+        assert!(matches!(reopened.stage(payload("1.2.0", 6), 15),
+                         Err(Error::Plan(PlanError::Replay))));
+        assert_eq!(fs::read(fixture.0.join(STATE)).unwrap(), recovered);
+        assert_eq!(fs::read(a.join("marker")).unwrap(), b"unconfirmed A");
+        assert_eq!(fs::read(b.join("marker")).unwrap(), b"confirmed B");
+        assert_eq!(reopened.stage(payload("1.2.1", 7), 15).unwrap(), Slot::A);
+        assert_eq!(reopened.active().unwrap(), (Slot::B, &version("1.1.0")));
     }
 
     #[test]
