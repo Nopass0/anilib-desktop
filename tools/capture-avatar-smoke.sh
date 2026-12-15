@@ -78,5 +78,6 @@ for state in A B GUEST; do
   fi
 done
 wait "$app"
+python3 tools/verify-avatar-frame.py --compare-a-b "$out/A.png" "$out/B.png"
 cat "$out/fixture.log"
 echo ANILIB_NATIVE_AVATAR_PIXELS_PASS
