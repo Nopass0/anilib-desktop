@@ -43,7 +43,9 @@ AniLib хранит настройки отдельно; GPUI их не чита
 После установки Pillow выполните:
 
 ```sh
-python3 tools/compare-native-pixels.py tauri.png gpui.png --highlight pixel-diff.png
+python3 tools/compare-native-pixels.py tauri.png gpui.png \
+  --require-verified-pair --tauri-capture tauri.json --gpui-capture gpui.json \
+  --highlight pixel-diff.png
 python3 -m unittest discover -s tools -p test_compare_native_pixels.py
 ```
 
@@ -51,6 +53,12 @@ python3 -m unittest discover -s tools -p test_compare_native_pixels.py
 2 — ошибку проверки (включая разный размер). Изображения не масштабируются,
 допуск не применяется. Наличие отдельных нативных эффектов, скруглений или
 полупрозрачных поверхностей не считается доказательством совпадения кадра.
+
+Простой отладочный расчёт допускает PNG без документов; для приёмки
+используйте `--require-verified-pair`. Метаданные одного кадра из Windows CI
+с размером, DPI и SHA-256 подтверждают целостность снимка, но не фиксируют
+одинаковую тему, набор данных или фазу для двух приложений. Такой файл
+не подходит вместо полного документа для попиксельной приёмки.
 
 
 ### Проверка тайтлбара Windows

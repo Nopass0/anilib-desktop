@@ -79,3 +79,40 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("capture conditions differ: phase", result.stderr)
             self.assertFalse(out.exists())
+
+    def test_required_pair_never_compares_without_both_receipts(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            tauri, tm, _ = self._save(root, "tauri")
+            gpui, gm, _ = self._save(root, "gpui")
+            out = root / "diff.png"
+            command = [sys.executable, compare.__file__, tauri, gpui,
+                       "--require-verified-pair", "--highlight", out]
+            for flags in ([], ["--tauri-capture", tm], ["--gpui-capture", gm]):
+                result = subprocess.run(command + flags, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("needs both capture JSON files", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(out.exists())
+            result = subprocess.run(command + ["--tauri-capture", tm, "--gpui-capture", gm],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0/6 RGB pixels differ", result.stdout)
+            self.assertTrue(out.is_file())
+
+    def test_raw_windows_receipt_cannot_substitute_for_comparable_conditions(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            tauri, tm, _ = self._save(root, "tauri")
+            gpui, gm, info = self._save(root, "gpui")
+            gm.write_text(json.dumps({"capture_kind": "settings", "width": 3, "height": 2,
+                                      "dpi": 96, "sha256": info["sha256"]}))
+            out = root / "diff.png"
+            r = subprocess.run([sys.executable, compare.__file__, tauri, gpui,
+                                "--require-verified-pair", "--tauri-capture", tm,
+                                "--gpui-capture", gm, "--highlight", out],
+                               capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("raw Windows client receipt", r.stderr)
+            self.assertEqual(r.stdout, "")
+            self.assertFalse(out.exists())
