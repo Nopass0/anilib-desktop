@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {localBase, phaseValues, readyTarget, target} from './probe.mjs';
+import {localBase, phaseValues, readyTarget, settingsEntryFlags, target} from './probe.mjs';
 
 const port = 38471;
 const valid = {type:'page',url:'http://tauri.localhost/#/settings',
@@ -36,4 +36,13 @@ test('only blank or incomplete owned pages are transient during startup', () => 
   assert.throws(() => readyTarget([{...valid, url:'http://example.com'}], port));
   assert.throws(() => readyTarget([{...valid, url:'about:blank',
     webSocketDebuggerUrl:'ws://127.0.0.1:80/devtools/page/A1'}], port));
+});
+
+test('failed Settings entry logs only fixed boolean diagnostics', () => {
+  assert.deepEqual(settingsEntryFlags({
+    ready:true, rail:true, settingsLink:true, onboarding:true, splash:false,
+    path:'/not-loggable', user:'not-loggable',
+  }), {ready:true, rail:true, settingsLink:true, onboarding:true, splash:false});
+  assert.deepEqual(settingsEntryFlags({ready:'true', rail:null}),
+    {ready:false, rail:false, settingsLink:false, onboarding:false, splash:false});
 });

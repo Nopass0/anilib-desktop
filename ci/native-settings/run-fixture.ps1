@@ -96,7 +96,10 @@ try {
   $configDirectory = Join-Path $env:APPDATA 'org.anilib.desktop'
   $null = New-Item -ItemType Directory -Path $configDirectory, $env:LOCALAPPDATA, $downloads -Force
   $config = Join-Path $configDirectory 'settings.json'
-  $seed = @{ connections = 3; theme = 'warm'; reduceMotion = $true; downloadsDir = $downloads }
+  # This is an already-configured, logged-out profile. First-run onboarding is
+  # covered separately and would intentionally overlay the navigation rail.
+  $seed = @{ connections = 3; theme = 'warm'; reduceMotion = $true; downloadsDir = $downloads;
+             onboardingCompleted = $true }
   [IO.File]::WriteAllText($config, ($seed | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
   $proxy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
   $proxy.Start()
@@ -108,7 +111,8 @@ try {
   Run-Phase -Phase 'edit'
   $observed = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
   if ($observed.connections -ne 7 -or $observed.theme -ne 'warm' -or
-      $observed.downloadsDir -ne $downloads -or $observed.reduceMotion -ne $true) {
+      $observed.downloadsDir -ne $downloads -or $observed.reduceMotion -ne $true -or
+      $observed.onboardingCompleted -ne $true) {
     throw 'Expected seven saved connections and unchanged independent settings.'
   }
   $editedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash

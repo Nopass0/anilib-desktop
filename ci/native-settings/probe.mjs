@@ -146,6 +146,12 @@ async function clickElement(call, selector) {
   }
 }
 
+export function settingsEntryFlags(value) {
+  // Never print DOM contents, URLs, account values or the surrounding page.
+  return Object.fromEntries(['ready', 'rail', 'settingsLink', 'onboarding', 'splash']
+    .map(key => [key, value?.[key] === true]));
+}
+
 async function probe(port, phase) {
   const {before, after} = phaseValues(phase);
   const entry = await until(
@@ -153,7 +159,20 @@ async function probe(port, phase) {
   );
   const slider = `input[type="range"][aria-label="${sliderLabel}"]`;
   await inspect(entry, async call => {
-    await clickElement(call, 'a[aria-label="Настройки"]');
+    const settingsLink = 'a[aria-label="Настройки"]';
+    try {
+      await clickElement(call, settingsLink);
+    } catch (error) {
+      const flags = await evalValue(call, `(() => ({
+        ready: document.readyState === 'complete',
+        rail: !!document.querySelector('nav.rail'),
+        settingsLink: !!document.querySelector(${JSON.stringify(settingsLink)}),
+        onboarding: !!document.querySelector('.onb-backdrop[aria-modal="true"]'),
+        splash: !!document.querySelector('.splash:not(.hide)')
+      }))()`).catch(() => null);
+      console.error('Native Settings entry state:', JSON.stringify(settingsEntryFlags(flags)));
+      throw error;
+    }
     const read = () => evalValue(call, `(() => {
       const e=document.querySelector(${JSON.stringify(slider)});
       if(!location.hash.startsWith('#/settings') || !e) return null;
