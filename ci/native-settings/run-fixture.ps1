@@ -7,18 +7,64 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'W
 }
 $workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
 $expectedExe = [IO.Path]::GetFullPath((Join-Path $workspace 'src-tauri/target/release/anilib-desktop.exe'))
-$exe = (Resolve-Path -LiteralPath $expectedExe).Path
-if ($exe -ne $expectedExe -or ((Get-Item -LiteralPath $exe).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+$productionExe = (Resolve-Path -LiteralPath $expectedExe).Path
+if ($productionExe -ne $expectedExe -or ((Get-Item -LiteralPath $productionExe).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
   throw 'Expected the locally built desktop EXE, not a linked executable.'
 }
 $probe = Join-Path $PSScriptRoot 'probe.mjs'
 $root = Join-Path (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path ('anilib-native-settings-' + [Guid]::NewGuid().ToString('N'))
 $downloads = Join-Path $root 'downloads'
-$keys = @('APPDATA','LOCALAPPDATA','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',
+$identifier = 'org.anilib.desktop.settings-fixture.' + [Guid]::NewGuid().ToString('N')
+$ownedAppDirectories = [Collections.Generic.List[string]]::new()
+$keys = @('WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',
           'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
 $prior = @{}
 foreach ($key in $keys) { $prior[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
 $proxy = $null
+
+function New-FixtureAppDirectory([Environment+SpecialFolder]$Folder) {
+  # Tauri follows Windows Known Folders, not these variables in its process environment.
+  $parent = [Environment]::GetFolderPath($Folder)
+  if (-not $parent -or -not (Test-Path -LiteralPath $parent -PathType Container)) {
+    throw 'The expected Windows Known Folder is unavailable.'
+  }
+  $path = Join-Path $parent $identifier
+  if (-not $ownedAppDirectories.Contains($path)) {
+    if (Test-Path -LiteralPath $path) { throw 'The fixture app directory already exists.' }
+    $null = New-Item -ItemType Directory -Path $path
+    $ownedAppDirectories.Add($path)
+  }
+  return $path
+}
+
+function Build-FixtureBinary {
+  # Keep the routine native build on the release identifier. Only this unbundled
+  # test executable receives a fresh identifier, and the original bytes are restored.
+  $override = Join-Path $root 'tauri-fixture.json'
+  $testBinary = Join-Path $root 'anilib-desktop-fixture.exe'
+  $backup = Join-Path $root 'baseline.exe'
+  $productionHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $productionExe).Hash
+  Copy-Item -LiteralPath $productionExe -Destination $backup
+  [IO.File]::WriteAllText($override, (@{ identifier = $identifier } | ConvertTo-Json -Compress),
+                          [Text.UTF8Encoding]::new($false))
+  Push-Location -LiteralPath $workspace
+  try {
+    $buildArgs = @('run', 'tauri', '--', 'build', '--no-bundle', '--config', $override, '--', '--locked')
+    & npm @buildArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The isolated Tauri fixture build failed.' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $productionExe).Hash -eq $productionHash) {
+      throw 'Refusing to run the unchanged production-identifier binary in the fixture.'
+    }
+    Copy-Item -LiteralPath $productionExe -Destination $testBinary
+  } finally {
+    Pop-Location
+    Copy-Item -LiteralPath $backup -Destination $productionExe -Force
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $productionExe).Hash -ne $productionHash) {
+      throw 'The baseline executable was not restored exactly.'
+    }
+  }
+  return $testBinary
+}
 
 function Find-Inspector([int]$Port, [int]$AppId, [string]$Profile) {
   $deadline = [DateTime]::UtcNow.AddSeconds(35)
@@ -91,10 +137,10 @@ function Run-Phase([string]$Phase) {
 
 try {
   New-Item -ItemType Directory -Path $root | Out-Null
-  $env:APPDATA = Join-Path $root 'roaming'
-  $env:LOCALAPPDATA = Join-Path $root 'local'
-  $configDirectory = Join-Path $env:APPDATA 'org.anilib.desktop'
-  $null = New-Item -ItemType Directory -Path $configDirectory, $env:LOCALAPPDATA, $downloads -Force
+  $exe = Build-FixtureBinary
+  $configDirectory = New-FixtureAppDirectory -Folder ApplicationData
+  $null = New-FixtureAppDirectory -Folder LocalApplicationData
+  $null = New-Item -ItemType Directory -Path $downloads
   $config = Join-Path $configDirectory 'settings.json'
   # This is an already-configured, logged-out profile. First-run onboarding is
   # covered separately and would intentionally overlay the navigation rail.
@@ -128,6 +174,20 @@ try {
 } finally {
   if ($null -ne $proxy) { $proxy.Stop() }
   foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $prior[$key], 'Process') }
+  foreach ($directory in $ownedAppDirectories) {
+    if (Test-Path -LiteralPath $directory) {
+      $item = Get-Item -LiteralPath $directory
+      if ($item.Name -cne $identifier -or -not $item.PSIsContainer -or
+          ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Refusing to clean an unexpected fixture app directory.'
+      }
+      for ($attempt = 0; $attempt -lt 20 -and (Test-Path -LiteralPath $directory); $attempt++) {
+        try { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction Stop }
+        catch { Start-Sleep -Milliseconds 200 }
+      }
+      if (Test-Path -LiteralPath $directory) { throw 'Fixture app directory was not cleaned up.' }
+    }
+  }
   for ($attempt = 0; $attempt -lt 20 -and (Test-Path -LiteralPath $root); $attempt++) {
     try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
     catch { Start-Sleep -Milliseconds 200 }
