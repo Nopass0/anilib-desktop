@@ -55,3 +55,47 @@ try {
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }
 Write-Output 'ANILIB_NATIVE_FIXTURE_BUILDER_SELFCHECK_PASS'
+
+foreach ($functionName in @('Get-EditedSettingsFlags', 'Wait-EditedSettings')) {
+  $f = @($ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
+  }, $true))
+  if ($f.Count -ne 1) { throw 'Expected exactly one persisted-settings helper.' }
+  . ([ScriptBlock]::Create($f[0].Extent.Text))
+}
+try {
+  $null = New-Item -ItemType Directory -Path $root
+  $config = Join-Path $root 'settings.json'
+  $downloads = Join-Path $root 'synthetic-downloads'
+  $partial = Get-EditedSettingsFlags $config $downloads
+  if ($partial.readable -or $partial.connections) { throw 'A missing file is not persisted.' }
+  [IO.File]::WriteAllText($config, '{')
+  $partial = Get-EditedSettingsFlags $config $downloads
+  if ($partial.readable -or $partial.connections) { throw 'A partial file is not persisted.' }
+  $fixture = @{ connections = 3; theme = 'warm'; downloadsDir = $downloads;
+                reduceMotion = $true; onboardingCompleted = $true }
+  [IO.File]::WriteAllText($config, ($fixture | ConvertTo-Json -Compress))
+  $rejected = $false
+  try { Wait-EditedSettings $config $downloads -TimeoutMs 100 }
+  catch {
+    $message = $_.Exception.Message
+    $rejected = $message -match '"connections":false' -and -not $message.Contains($downloads)
+  }
+  if (-not $rejected) { throw 'An optimistic-only edit was accepted or exposed a path.' }
+  $fixture.connections = 7
+  $fixture.theme = 'dark'
+  [IO.File]::WriteAllText($config, ($fixture | ConvertTo-Json -Compress))
+  $wrong = Get-EditedSettingsFlags $config $downloads
+  if (-not $wrong.connections -or $wrong.theme) { throw 'An independent change was not distinguished.' }
+  $fixture.theme = 'warm'
+  [IO.File]::WriteAllText($config, ($fixture | ConvertTo-Json -Compress))
+  $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash
+  Wait-EditedSettings $config $downloads -TimeoutMs 100
+  if ($before -cne (Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash) {
+    throw 'The persistence waiter wrote to the file it was watching.'
+  }
+} finally {
+  if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+}
+Write-Output 'ANILIB_NATIVE_SETTINGS_WAITER_SELFCHECK_PASS'

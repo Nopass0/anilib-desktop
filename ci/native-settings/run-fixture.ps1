@@ -92,7 +92,35 @@ function Find-Inspector([int]$Port, [int]$AppId, [string]$Profile) {
   throw 'Inspector is not a descendant of the launched app.'
 }
 
-function Run-Phase([string]$Phase) {
+function Get-EditedSettingsFlags([string]$ConfigPath, [string]$ExpectedDirectory) {
+  # Parse only the synthetic profile. A transient partial write is not
+  # success; never echo the file, details of a parse error, or a path.
+  $saved = $null
+  try { $saved = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -AsHashtable }
+  catch { }
+  return [ordered]@{
+    readable = ($saved -is [System.Collections.IDictionary])
+    connections = (($saved.connections -is [int] -or $saved.connections -is [long]) -and $saved.connections -eq 7)
+    theme = ($saved.theme -ceq 'warm')
+    downloads = ($saved.downloadsDir -ceq $ExpectedDirectory)
+    reduceMotion = ($saved.reduceMotion -is [bool] -and $saved.reduceMotion)
+    onboarding = ($saved.onboardingCompleted -is [bool] -and $saved.onboardingCompleted)
+  }
+}
+
+function Wait-EditedSettings([string]$ConfigPath, [string]$ExpectedDirectory,
+                             [ValidateRange(100, 10000)][int]$TimeoutMs = 8000) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $flags = Get-EditedSettingsFlags $ConfigPath $ExpectedDirectory
+    if ($false -notin $flags.Values) { return }
+    Start-Sleep -Milliseconds 100
+  } while ($timer.ElapsedMilliseconds -lt $TimeoutMs)
+  $summary = $flags | ConvertTo-Json -Compress
+  throw "Settings did not persist the edit and retain independent values: $summary"
+}
+
+function Run-Phase([string]$Phase, [string]$ConfigPath, [string]$ExpectedDirectory) {
   $profile = Join-Path $root ('webview-' + $Phase)
   New-Item -ItemType Directory -Path $profile | Out-Null
   $lease = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -118,6 +146,12 @@ function Run-Phase([string]$Phase) {
     $portArg = $port.ToString([Globalization.CultureInfo]::InvariantCulture)
     & node $probe $portArg $Phase
     if ($LASTEXITCODE -ne 0) { throw "Native Settings phase failed: $Phase" }
+    if ($Phase -eq 'edit') {
+      # The frontend renders optimistically and debounces its backend write.
+      # Require the real file to settle while the edited app is still alive.
+      Wait-EditedSettings $ConfigPath $ExpectedDirectory
+      Write-Output 'ANILIB_NATIVE_SETTINGS_DISK_EDIT_7'
+    }
     if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) {
       throw "Native app did not close cleanly: $Phase"
     }
@@ -154,12 +188,10 @@ try {
   $env:HTTPS_PROXY = $loopbackProxy
   $env:ALL_PROXY = $loopbackProxy
   $env:NO_PROXY = '127.0.0.1,localhost,tauri.localhost,ipc.localhost'
-  Run-Phase -Phase 'edit'
-  $observed = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
-  if ($observed.connections -ne 7 -or $observed.theme -ne 'warm' -or
-      $observed.downloadsDir -ne $downloads -or $observed.reduceMotion -ne $true -or
-      $observed.onboardingCompleted -ne $true) {
-    throw 'Expected seven saved connections and unchanged independent settings.'
+  Run-Phase -Phase 'edit' -ConfigPath $config -ExpectedDirectory $downloads
+  $afterClose = Get-EditedSettingsFlags $config $downloads
+  if ($false -in $afterClose.Values) {
+    throw 'Closing the disposable app changed the verified settings.'
   }
   $editedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash
   $editedStamp = (Get-Item -LiteralPath $config).LastWriteTimeUtc.Ticks
