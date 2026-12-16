@@ -55,3 +55,8 @@ jobs:
       - run: npm run test:rust
       - name: Build native executable (no installer)
         run: npm run tauri -- build --no-bundle -- --locked
+      - name: Verify native Settings persistence in a disposable profile
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/tauri-default-stream-connections'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./ci/native-settings/run-fixture.ps1

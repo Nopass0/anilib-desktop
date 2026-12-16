@@ -1,0 +1,133 @@
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+  throw 'The native Settings fixture requires an isolated GitHub-hosted Windows runner.'
+}
+$workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
+$expectedExe = [IO.Path]::GetFullPath((Join-Path $workspace 'src-tauri/target/release/anilib-desktop.exe'))
+$exe = (Resolve-Path -LiteralPath $expectedExe).Path
+if ($exe -ne $expectedExe -or ((Get-Item -LiteralPath $exe).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+  throw 'Expected the locally built desktop EXE, not a linked executable.'
+}
+$probe = Join-Path $PSScriptRoot 'probe.mjs'
+$root = Join-Path (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path ('anilib-native-settings-' + [Guid]::NewGuid().ToString('N'))
+$downloads = Join-Path $root 'downloads'
+$keys = @('APPDATA','LOCALAPPDATA','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',
+          'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
+$prior = @{}
+foreach ($key in $keys) { $prior[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+$proxy = $null
+
+function Find-Inspector([int]$Port, [int]$AppId, [string]$Profile) {
+  $deadline = [DateTime]::UtcNow.AddSeconds(35)
+  do {
+    $null = Get-Process -Id $AppId -ErrorAction Stop
+    $listen = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+    if ($listen.Count -ne 0) { break }
+    Start-Sleep -Milliseconds 200
+  } while ([DateTime]::UtcNow -lt $deadline)
+  if ($listen.Count -ne 1 -or $listen[0].LocalAddress -ne '127.0.0.1') {
+    throw 'No unique IPv4 loopback inspector.'
+  }
+  $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($listen[0].OwningProcess)"
+  if (-not $owner -or $owner.Name -ne 'msedgewebview2.exe' -or -not $owner.CommandLine -or
+      $owner.CommandLine.IndexOf($Profile, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    throw 'Inspector is not owned by the disposable WebView2 profile.'
+  }
+  $parent = [int]$owner.ParentProcessId
+  for ($depth = 0; $depth -lt 8 -and $parent -gt 0; $depth++) {
+    if ($parent -eq $AppId) { return }
+    $ancestor = Get-CimInstance Win32_Process -Filter "ProcessId = $parent"
+    if (-not $ancestor) { break }
+    $parent = [int]$ancestor.ParentProcessId
+  }
+  throw 'Inspector is not a descendant of the launched app.'
+}
+
+function Run-Phase([string]$Phase) {
+  $profile = Join-Path $root ('webview-' + $Phase)
+  New-Item -ItemType Directory -Path $profile | Out-Null
+  $lease = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $app = $null
+  try {
+    $lease.Start()
+    $port = $lease.LocalEndpoint.Port
+    if ($port -le 1024) { throw 'Rejected non-ephemeral inspector port.' }
+    $lease.Stop()
+    $lease = $null
+    $env:WEBVIEW2_USER_DATA_FOLDER = $profile
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port --disable-background-networking --proxy-server=$loopbackProxy --proxy-bypass-list=tauri.localhost;ipc.localhost;localhost;127.0.0.1"
+    $app = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
+    Find-Inspector -Port $port -AppId $app.Id -Profile $profile
+    $app.Refresh()
+    if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) {
+      if (-not $app.WaitForInputIdle(5000)) { throw 'Native window is not ready.' }
+      $app.Refresh()
+    }
+    if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) {
+      throw 'The launched process has no native window.'
+    }
+    $portArg = $port.ToString([Globalization.CultureInfo]::InvariantCulture)
+    & node $probe $portArg $Phase
+    if ($LASTEXITCODE -ne 0) { throw "Native Settings phase failed: $Phase" }
+    if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) {
+      throw "Native app did not close cleanly: $Phase"
+    }
+    if ($app.ExitCode -ne 0) { throw "Native app exited nonzero: $Phase" }
+  } finally {
+    if ($null -ne $lease) { $lease.Stop() }
+    if ($null -ne $app) {
+      $app.Refresh()
+      if (-not $app.HasExited) {
+        & taskkill.exe /PID $app.Id /T /F | Out-Null
+        if (-not $app.WaitForExit(8000)) { throw 'Disposable app did not exit.' }
+      }
+      $app.Dispose()
+    }
+  }
+}
+
+try {
+  New-Item -ItemType Directory -Path $root | Out-Null
+  $env:APPDATA = Join-Path $root 'roaming'
+  $env:LOCALAPPDATA = Join-Path $root 'local'
+  $configDirectory = Join-Path $env:APPDATA 'org.anilib.desktop'
+  $null = New-Item -ItemType Directory -Path $configDirectory, $env:LOCALAPPDATA, $downloads -Force
+  $config = Join-Path $configDirectory 'settings.json'
+  $seed = @{ connections = 3; theme = 'warm'; reduceMotion = $true; downloadsDir = $downloads }
+  [IO.File]::WriteAllText($config, ($seed | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+  $proxy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $proxy.Start()
+  $loopbackProxy = "http://127.0.0.1:$($proxy.LocalEndpoint.Port)"
+  $env:HTTP_PROXY = $loopbackProxy
+  $env:HTTPS_PROXY = $loopbackProxy
+  $env:ALL_PROXY = $loopbackProxy
+  $env:NO_PROXY = '127.0.0.1,localhost,tauri.localhost,ipc.localhost'
+  Run-Phase -Phase 'edit'
+  $observed = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+  if ($observed.connections -ne 7 -or $observed.theme -ne 'warm' -or
+      $observed.downloadsDir -ne $downloads -or $observed.reduceMotion -ne $true) {
+    throw 'Expected seven saved connections and unchanged independent settings.'
+  }
+  $editedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash
+  $editedStamp = (Get-Item -LiteralPath $config).LastWriteTimeUtc.Ticks
+  Run-Phase -Phase 'reopen'
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash -ne $editedHash -or
+      (Get-Item -LiteralPath $config).LastWriteTimeUtc.Ticks -ne $editedStamp) {
+    throw 'Reopening Settings rewrote the saved file without input.'
+  }
+  if (Test-Path -LiteralPath (Join-Path $configDirectory 'auth.json')) {
+    throw 'This logged-out test must not create an authentication file.'
+  }
+} finally {
+  if ($null -ne $proxy) { $proxy.Stop() }
+  foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $prior[$key], 'Process') }
+  for ($attempt = 0; $attempt -lt 20 -and (Test-Path -LiteralPath $root); $attempt++) {
+    try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+    catch { Start-Sleep -Milliseconds 200 }
+  }
+  if (Test-Path -LiteralPath $root) { throw 'Disposable settings profile was not cleaned up.' }
+}
+Write-Output 'ANILIB_NATIVE_SETTINGS_RESTART_PASS'
