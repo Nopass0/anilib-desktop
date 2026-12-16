@@ -116,3 +116,44 @@ class CompareTest(unittest.TestCase):
             self.assertIn("raw Windows client receipt", r.stderr)
             self.assertEqual(r.stdout, "")
             self.assertFalse(out.exists())
+
+    def test_required_pair_rejects_non_native_pixels_before_scoring(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            tauri, tm, _ = self._save(root, "tauri")
+            gpui, gm, info = self._save(root, "gpui")
+            out = root / "diff.png"
+
+            def run():
+                return subprocess.run([sys.executable, compare.__file__, tauri, gpui,
+                                       "--require-verified-pair", "--tauri-capture", tm,
+                                       "--gpui-capture", gm, "--highlight", out],
+                                      capture_output=True, text=True, timeout=10)
+
+            rgb = Image.new("RGB", (3, 2))
+            rgba = Image.new("RGBA", (3, 2), (0, 0, 0, 255))
+            translucent = rgba.copy()
+            translucent.putpixel((0, 1), (0, 0, 0, 254))
+            for image, save_args, message in (
+                (rgb, {"format": "JPEG"}, "single-frame PNG"),
+                (rgb, {"save_all": True, "append_images": [Image.new("RGB", (3, 2), "red")]},
+                 "single-frame PNG"),
+                (translucent, {}, "opaque RGB or RGBA"),
+                (rgb, {"transparency": (0, 0, 0)}, "opaque RGB or RGBA"),
+            ):
+                with self.subTest(message=message, save_args=list(save_args)):
+                    image.save(gpui, **save_args)
+                    gm.write_text(json.dumps({**info, "sha256": hashlib.sha256(gpui.read_bytes()).hexdigest()}))
+                    result = run()
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(message, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertFalse(out.exists())
+
+            # A true opaque RGBA screenshot is compatible with an RGB PNG.
+            rgba.save(gpui)
+            gm.write_text(json.dumps({**info, "sha256": hashlib.sha256(gpui.read_bytes()).hexdigest()}))
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0/6 RGB pixels differ", result.stdout)
+            self.assertTrue(out.is_file())

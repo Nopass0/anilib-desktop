@@ -64,6 +64,15 @@ def verify_capture_pair(reference: dict, candidate: dict):
         raise ValueError("capture conditions differ: " + ", ".join(different))
 
 
+def require_native_frame(image: Image.Image, engine: str):
+    """Reject formats or alpha that do not attest one opaque client frame."""
+    if image.format != "PNG" or getattr(image, "n_frames", 1) != 1:
+        raise ValueError(f"{engine}: strict comparison requires a single-frame PNG")
+    if (image.mode not in ("RGB", "RGBA") or "transparency" in image.info
+            or (image.mode == "RGBA" and image.getchannel("A").getextrema() != (255, 255))):
+        raise ValueError(f"{engine}: strict comparison requires opaque RGB or RGBA")
+
+
 def diff(reference: Image.Image, candidate: Image.Image):
     """Return exact changed-pixel count and its bounds without resampling."""
     if reference.size != candidate.size:
@@ -95,6 +104,9 @@ def main():
                     capture_metadata(args.tauri, args.tauri_capture, "tauri", reference.size),
                     capture_metadata(args.gpui, args.gpui_capture, "gpui", candidate.size),
                 )
+            if args.require_verified_pair:
+                require_native_frame(reference, "Tauri")
+                require_native_frame(candidate, "GPUI")
             changed, bounds, mask = diff(reference, candidate)
             total = reference.width * reference.height
             print(f"{changed:,}/{total:,} RGB pixels differ ({changed / total:.2%}); bounds={bounds}")
