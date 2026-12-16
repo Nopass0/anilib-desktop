@@ -426,13 +426,12 @@ impl WindowState {
                                     s.playback.autoplay_next = !s.playback.autoplay_next;
                                     s.save_preferences(cx);
                                 })).into_any_element()))
-                        .child(row("Шаг перемотки", "Для клавиш плеера.",
-                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Seek, p, cx))),
-                    6 => card(glyph, (*name).into())
                         .child(row("Соединения для серии", "Параллельная загрузка фрагментов.",
                             super::settings_tuning::stepper(self, super::settings_tuning::Setting::Connections, p, cx)))
                         .child(row("Лимит видеокэша", "Скачанные серии хранятся отдельно.",
-                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Cache, p, cx))),
+                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Cache, p, cx)))
+                        .child(row("Шаг перемотки", "Для клавиш плеера.",
+                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Seek, p, cx))),
                     8 => card(glyph, (*name).into())
                         .children([
                             ("Поиск аниме", "Ctrl + K"), ("Назад / вперёд", "Alt + ← / →"),

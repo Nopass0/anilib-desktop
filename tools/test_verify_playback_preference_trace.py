@@ -26,6 +26,29 @@ class PreferenceTrace(unittest.TestCase):
     def test_full_ordered_trace_with_restart_step(self):
         self.verify()
 
+    def seek_snapshots(self):
+        for name, seek, _ in ORACLE["SEEK_STEPS"]:
+            self.save(name, ORACLE["profile"](12, 98, seek))
+
+    def test_seek_oracle_is_explicit_and_requires_all_steps(self):
+        self.verify()
+        with self.assertRaisesRegex(ValueError, "seek-home: missing"):
+            ORACLE["verify"](self.directory, also_seek=True)
+        self.seek_snapshots()
+        ORACLE["verify"](self.directory, also_seek=True)
+
+    def test_seek_boundary_must_preserve_original_bytes(self):
+        self.seek_snapshots()
+        self.save("seek-raise-at-max", ORACLE["profile"](12, 98, 60), indent=2)
+        with self.assertRaisesRegex(ValueError, "seek-raise-at-max: expected original bytes"):
+            ORACLE["verify"](self.directory, also_seek=True)
+
+    def test_seek_restart_must_continue_from_the_saved_value(self):
+        self.seek_snapshots()
+        self.save("seek-restart-down", ORACLE["profile"](12, 98, 14))
+        with self.assertRaisesRegex(ValueError, "seek-restart-down: invalid preferences"):
+            ORACLE["verify"](self.directory, also_seek=True)
+
     def test_equivalent_noop_rewrite_is_not_pass(self):
         self.save("cache-minus-legacy", ORACLE["profile"](16, 1), indent=2)
         with self.assertRaisesRegex(ValueError, "cache-minus-legacy: expected original bytes"):

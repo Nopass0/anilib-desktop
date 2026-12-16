@@ -32,6 +32,12 @@ jobs:
       - name: Test playback preference trace verifier
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p test_verify_playback_preference_trace.py
+      - name: Test native screenshot comparison guard
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/anilib-pixel-venv"
+          "${RUNNER_TEMP}/anilib-pixel-venv/bin/python" -m pip install --only-binary=:all: Pillow==11.3.0
+          "${RUNNER_TEMP}/anilib-pixel-venv/bin/python" -m unittest discover -s tools -p test_compare_native_pixels.py
       - name: Test native preference round-trip
         run: |
           cargo test --locked --bin anilib-native ui::prefs::
