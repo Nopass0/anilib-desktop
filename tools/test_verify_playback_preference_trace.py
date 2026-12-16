@@ -66,6 +66,36 @@ class PreferenceTrace(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cache-plus: invalid preferences"):
             self.verify()
 
+    def capture_trace(self, replace_at=None):
+        source = self.directory / "source.json"
+        for name, connections, cache, unchanged in ORACLE["STEPS"]:
+            dest = self.directory / f"{name}.json"
+            desired = dest.read_bytes()
+            dest.unlink()
+            if not unchanged:
+                source.write_bytes(desired)
+            elif name == replace_at:
+                replacement = self.directory / "replacement.json"
+                replacement.write_bytes(desired)
+                replacement.replace(source)
+            ORACLE["capture"](source, dest)
+
+    def test_stamped_trace_detects_a_byte_identical_replace(self):
+        self.capture_trace(replace_at="cache-minus-legacy")
+        self.verify()
+        with self.assertRaisesRegex(ValueError, "cache-minus-legacy: same bytes.*metadata changed"):
+            ORACLE["verify"](self.directory, require_stamps=True)
+
+    def test_stamped_trace_accepts_untouched_original_and_checks_binding(self):
+        self.capture_trace()
+        ORACLE["verify"](self.directory, require_stamps=True)
+        stamp_path = self.directory / "cache-end.stamp.json"
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        stamp["sha256"] = "0" * 64
+        stamp_path.write_text(json.dumps(stamp), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "cache-end: snapshot stamp does not match"):
+            ORACLE["verify"](self.directory, require_stamps=True)
+
     def test_missing_duplicate_and_wrong_type_never_pass(self):
         name = "cache-end"
         path = self.directory / f"{name}.json"

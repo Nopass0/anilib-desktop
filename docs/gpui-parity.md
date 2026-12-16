@@ -129,6 +129,13 @@ cargo test --locked --bin anilib-native -- --ignored --test-threads=1
 восстановленных 99 ГиБ. Скрипт сам не нажимает кнопки и не проверяет кадры:
 синтетические тесты скрипта не доказывают поведение нативного окна.
 
+Чтобы отличить неизменённый оригинал от перезаписи теми же байтами,
+на каждом шаге снимайте его командой
+`python tools/verify-playback-preference-trace.py --capture preferences.json trace/open.json`.
+Затем передайте папку с флагом `--require-stamps`. Он сравнит размер, хэш,
+идентификатор и время изменения исходного файла. Это проверка файлов,
+не подтверждение нажатия или окна.
+
 Для отчёта о попиксельном сравнении передайте оба описания съёмки:
 `compare-native-pixels.py tauri.png gpui.png --tauri-capture tauri.json --gpui-capture gpui.json`.
 В каждом JSON укажите `engine` (`tauri` или `gpui`), 40-символьный
