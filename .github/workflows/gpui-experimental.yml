@@ -134,6 +134,8 @@ jobs:
           path: |
             ${{ runner.temp }}/AniLibCaptionClient/caption-client.png
             ${{ runner.temp }}/AniLibCaptionClient/caption-client.json
+            ${{ runner.temp }}/AniLibCaptionClient/settings-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/settings-client.json
           if-no-files-found: error
       - name: Test the avatar screenshot gate
         if: runner.os == 'Linux'
