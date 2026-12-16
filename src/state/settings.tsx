@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoplayNext: true,
   prefetchCount: 1,
   prefetchMaxQuality: true,
-  connections: 6,
+  connections: 8,
   cacheLimitGb: 10,
   downloadsDir: null,
   skipSeconds: 85,
