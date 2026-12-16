@@ -9,6 +9,8 @@ mod icons;
 mod pages;
 mod posters;
 mod routing;
+mod settings_tuning;
+mod tuning_steps;
 mod prefs;
 mod theme_presets;
 mod themes;
@@ -434,6 +436,13 @@ impl WindowState {
         }
         if matches!(route, Route::Static(_)) {
             self.content = Content::Static;
+            #[cfg(all(windows, debug_assertions))]
+            if matches!(route, Route::Static(Section::Settings))
+                && std::env::var_os("ANILIB_SETTINGS_CAPTURE_ROUTE").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+            {
+                eprintln!("AniLib capture route: settings");
+            }
             cx.notify();
             return;
         }

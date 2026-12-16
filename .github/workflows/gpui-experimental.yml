@@ -2,12 +2,15 @@ name: AniLib GPUI experiment
 on:
   push:
     branches: [experimental, capture/profile-avatar]
+  pull_request:
+    branches: [experimental]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   native:
     name: GPUI / ${{ matrix.os }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
@@ -23,6 +26,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth x11-utils imagemagick openbox
       - run: rustc -Vv
       - run: cargo test --locked --no-default-features --lib
+      - name: Test native settings keys
+        run: |
+          cargo test --locked --bin anilib-native ui::tuning_steps::
+      - name: Test playback preference trace verifier
+        run: python -m unittest discover -s tools -p test_verify_playback_preference_trace.py
+      - name: Test native screenshot comparison guard
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/anilib-pixel-venv"
+          "${RUNNER_TEMP}/anilib-pixel-venv/bin/python" -m pip install --only-binary=:all: Pillow==11.3.0
+          "${RUNNER_TEMP}/anilib-pixel-venv/bin/python" -m unittest discover -s tools -p test_compare_native_pixels.py
+      - name: Test native preference round-trip
+        run: |
+          cargo test --locked --bin anilib-native ui::prefs::
       - run: cargo build --locked
       - name: Check embedded Windows controls manifest
         if: runner.os == 'Windows'
@@ -97,12 +114,29 @@ jobs:
       - name: Drag, maximize, restore, minimize and close a real Windows window
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          ANILIB_CAPTURE_OWNED_CLIENT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4' }}
         run: |
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'AniLibCaptionSmokeData'
           $prefs = Join-Path $env:LOCALAPPDATA 'AniLibNative'
           New-Item -ItemType Directory -Force $prefs | Out-Null
           '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
-          ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+          if ($env:ANILIB_CAPTURE_OWNED_CLIENT -eq 'true') {
+            $capture = Join-Path $env:RUNNER_TEMP 'AniLibCaptionClient'
+            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe -CaptureClientDirectory $capture
+          } else {
+            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+          }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4'
+        with:
+          name: owned-gpui-caption-window
+          path: |
+            ${{ runner.temp }}/AniLibCaptionClient/caption-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/caption-client.json
+            ${{ runner.temp }}/AniLibCaptionClient/settings-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/settings-client.json
+          if-no-files-found: error
       - name: Test the avatar screenshot gate
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p test_verify_avatar_frame.py
@@ -116,6 +150,7 @@ jobs:
           path: |
             target/avatar-smoke/A.png
             target/avatar-smoke/B.png
+            target/avatar-smoke/MISSING.png
             target/avatar-smoke/GUEST.png
             target/avatar-smoke/fixture.log
             target/avatar-smoke/window.log

@@ -1,5 +1,35 @@
-param([Parameter(Mandatory = $true)][string]$Executable)
+param(
+    [Parameter(Mandatory = $true)][string]$Executable,
+    [string]$CaptureClientDirectory
+)
 $ErrorActionPreference = 'Stop'
+
+if ($CaptureClientDirectory) {
+    if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+        $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Client capture only runs on the isolated GitHub-hosted Windows runner.'
+    }
+    $root = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $CaptureClientDirectory = [IO.Path]::GetFullPath($CaptureClientDirectory)
+    $parent = [IO.Path]::GetDirectoryName($CaptureClientDirectory)
+    if (-not $parent.Equals($root, [StringComparison]::OrdinalIgnoreCase) -or
+        (Test-Path -LiteralPath $CaptureClientDirectory)) {
+        throw 'Use a new direct child of RUNNER_TEMP for the capture.'
+    }
+    $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+    $native = [IO.Path]::GetFullPath((Join-Path $workspace 'target/debug/anilib-native.exe'))
+    if (-not (Resolve-Path -LiteralPath $Executable).Path.Equals($native, [StringComparison]::OrdinalIgnoreCase) -or
+        ((Get-Item -LiteralPath $native).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The optional capture requires the unlinked EXE built by this job.'
+    }
+    $configRoot = [IO.Path]::GetFullPath($env:LOCALAPPDATA)
+    if (-not ([IO.Path]::GetDirectoryName($configRoot)).Equals($root, [StringComparison]::OrdinalIgnoreCase) -or
+        -not ([IO.Path]::GetFileName($configRoot)).StartsWith('AniLibCaptionSmoke', [StringComparison]::Ordinal)) {
+        throw 'The optional capture requires the disposable runner profile.'
+    }
+    New-Item -ItemType Directory -Path $CaptureClientDirectory | Out-Null
+    Add-Type -AssemblyName System.Drawing
+}
 
 # Drive the same pointer events a user would generate. Do not dispatch WM_CLOSE,
 # WM_SYSCOMMAND, etc. to test the buttons, as that bypasses GPUI entirely.
@@ -145,6 +175,102 @@ function Activate-FromSearch($Point) {
     Write-Output 'Confirmed foreground AniLib and client-side search'
 }
 
+function Save-OwnedClient([ValidateSet("caption", "settings")][string]$Kind) {
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    $point = [AniLibCaptionSmoke+POINT]::new()
+    [uint32]$owner = 0
+    [void][AniLibCaptionSmoke]::GetWindowThreadProcessId($hwnd, [ref]$owner)
+    if ($process.HasExited -or $owner -ne $process.Id -or -not [AniLibCaptionSmoke]::IsWindowVisible($hwnd) -or
+        [AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd -or
+        -not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client) -or
+        -not [AniLibCaptionSmoke]::ClientToScreen($hwnd, [ref]$point)) {
+        throw 'Cannot capture an unowned, hidden or background client.'
+    }
+    $width = $client.Right - $client.Left
+    $height = $client.Bottom - $client.Top
+    $left = [AniLibCaptionSmoke]::GetSystemMetrics(76)
+    $top = [AniLibCaptionSmoke]::GetSystemMetrics(77)
+    $right = $left + [AniLibCaptionSmoke]::GetSystemMetrics(78)
+    $bottom = $top + [AniLibCaptionSmoke]::GetSystemMetrics(79)
+    if ($width -lt 320 -or $width -gt 3840 -or $height -lt 240 -or $height -gt 2160 -or
+        $point.X -lt $left -or $point.Y -lt $top -or
+        $point.X + $width -gt $right -or $point.Y + $height -gt $bottom) {
+        throw 'Native client is outside the allowed capture bounds.'
+    }
+    foreach ($row in @(1, [int]($height / 2), ($height - 2))) {
+        foreach ($column in @(1, [int]($width / 2), ($width - 2))) {
+            $sample = [AniLibCaptionSmoke+POINT]::new()
+            $sample.X = $point.X + $column
+            $sample.Y = $point.Y + $row
+            $hit = [AniLibCaptionSmoke]::WindowFromPoint($sample)
+            if ($hit -eq [IntPtr]::Zero -or [AniLibCaptionSmoke]::GetAncestor($hit, 2) -ne $hwnd) {
+                throw 'Client sample is covered by a different window.'
+            }
+        }
+    }
+    $png = Join-Path $CaptureClientDirectory "$Kind-client.png"
+    $bmp = [Drawing.Bitmap]::new($width, $height)
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($bmp)
+        try {
+            $graphics.CopyFromScreen($point.X, $point.Y, 0, 0, $bmp.Size)
+        } finally {
+            $graphics.Dispose()
+        }
+        $afterClient = [AniLibCaptionSmoke+RECT]::new()
+        $afterPoint = [AniLibCaptionSmoke+POINT]::new()
+        [uint32]$afterOwner = 0
+        [void][AniLibCaptionSmoke]::GetWindowThreadProcessId($hwnd, [ref]$afterOwner)
+        if ($process.HasExited -or $afterOwner -ne $owner -or
+            [AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd -or
+            -not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$afterClient) -or
+            -not [AniLibCaptionSmoke]::ClientToScreen($hwnd, [ref]$afterPoint) -or
+            $afterPoint.X -ne $point.X -or $afterPoint.Y -ne $point.Y -or
+            ($afterClient.Right - $afterClient.Left) -ne $width -or
+            ($afterClient.Bottom - $afterClient.Top) -ne $height) {
+            throw 'Owner, foreground or client geometry changed during capture.'
+        }
+        $bmp.Save($png, [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $bmp.Dispose()
+    }
+    @{ capture_kind = $Kind; width = $width; height = $height; dpi = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd);
+       sha256 = (Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash.ToLowerInvariant() } |
+        ConvertTo-Json -Compress | Set-Content -Encoding utf8 -LiteralPath (Join-Path $CaptureClientDirectory "$Kind-client.json")
+    Write-Output "Verified owned native $Kind client capture"
+}
+
+function Open-OwnedSettings {
+    if ([AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) {
+        throw 'AniLib lost focus before the Settings click.'
+    }
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    $point = [AniLibCaptionSmoke+POINT]::new()
+    if (-not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client) -or
+        -not [AniLibCaptionSmoke]::ClientToScreen($hwnd, [ref]$point)) {
+        throw 'Could not locate the Settings control in the owned client.'
+    }
+    $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
+    $point.X += [int][Math]::Round(30 * $scale)
+    $point.Y += $client.Bottom - [int][Math]::Round(32 * $scale)
+    if (Select-String -LiteralPath $captionTrace -Pattern '^AniLib capture route: settings$' -Quiet) {
+        throw 'Settings was already active before the click.'
+    }
+    Move-ToTarget $point 'Settings in the navigation rail'
+    [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    try {
+        Start-Sleep -Milliseconds 90
+    } finally {
+        [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    Wait-Until {
+        Select-String -LiteralPath $captionTrace -Pattern '^AniLib capture route: settings$' -Quiet
+    } 'A real click did not open the native Settings route.'
+    Move-Pointer ($point.X + [int][Math]::Round(56 * $scale)) ($point.Y - [int][Math]::Round(36 * $scale))
+    Start-Sleep -Milliseconds 500
+    Save-OwnedClient 'settings'
+}
+
 function Click-TitleButton([int]$Inset, [string]$Label) {
     Move-ToTarget (Get-TitlePoint $Inset -FromRight) $Label
     [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -154,12 +280,15 @@ function Click-TitleButton([int]$Inset, [string]$Label) {
 
 $captionTrace = Join-Path ([System.IO.Path]::GetTempPath()) ("anilib-caption-" + [guid]::NewGuid() + ".log")
 $previousTraceFlag = $env:ANILIB_CAPTION_DIAGNOSTICS
+$previousCaptureFlag = $env:ANILIB_SETTINGS_CAPTURE_ROUTE
 $process = $null
 try {
     $env:ANILIB_CAPTION_DIAGNOSTICS = '1'
+    $env:ANILIB_SETTINGS_CAPTURE_ROUTE = if ($CaptureClientDirectory) { '1' } else { $null }
     $process = Start-Process -FilePath (Resolve-Path $Executable).Path -RedirectStandardError $captionTrace -PassThru
 } finally {
     $env:ANILIB_CAPTION_DIAGNOSTICS = $previousTraceFlag
+    $env:ANILIB_SETTINGS_CAPTURE_ROUTE = $previousCaptureFlag
     if ($null -eq $process -and (Test-Path -LiteralPath $captionTrace)) {
         Remove-Item -LiteralPath $captionTrace -Force
     }
@@ -206,6 +335,7 @@ try {
     }
     $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
     Activate-FromSearch (Get-TitlePoint ([int]($client.Right / $scale / 2)))
+    if ($CaptureClientDirectory) { Save-OwnedClient 'caption' }
     Move-ToTarget $brand 'Drag area over the AniLib brand' 2 # HTCAPTION
     Write-Output 'Verified native caption and client search hit zones'
     $horizontal = if ($before.Left -gt 100) { -64 } else { 64 }
@@ -244,6 +374,7 @@ try {
     Raise-SmokeWindow
     Write-Output 'Caption minimize changed native window state'
 
+    if ($CaptureClientDirectory) { Open-OwnedSettings }
     Click-TitleButton 22 'Close'
     Wait-Until { $process.Refresh(); $process.HasExited } 'Close button did not exit AniLib'
     if ($process.ExitCode -ne 0) { throw "AniLib exited with code $($process.ExitCode)" }

@@ -380,16 +380,12 @@ impl Settings {
 
     /// Media tunables derived from the settings.
     pub fn media_tuning(&self) -> MediaTuning {
-        let c = usize::from(self.connections);
         MediaTuning {
-            connections: c,
-            readahead_chunks: (c as u64 * 2).max(4),
-            cache_limit: u64::from(self.cache_limit_gb) * 1024 * 1024 * 1024,
-            prefetch_connections: (c / 3).max(1),
             max_age_days: u64::from(self.cache_max_age_days),
-            image_limit: u64::from(self.image_cache_mb) * 1024 * 1024,
+            image_limit: u64::from(self.image_cache_mb) * (1 << 20),
             notify: self.notify_downloads,
-        }
+            ..MediaTuning::default()
+        }.with_playback_limits(self.connections, self.cache_limit_gb)
     }
 }
 
@@ -436,6 +432,25 @@ mod tests {
         assert_eq!(s.translator.target_lang, "Russian");
         assert!(s.parallax.enabled);
         assert_eq!(s.parallax.intensity, 0.6);
+    }
+
+    #[test]
+    fn playback_tuning_matches_the_tauri_formulas_across_the_saved_range() {
+        for connections in 1u8..=16 {
+            for cache_limit_gb in [1, 10, 500] {
+                let settings = Settings {
+                    connections, cache_limit_gb, cache_max_age_days: 17,
+                    image_cache_mb: 64, notify_downloads: false, ..Settings::default()
+                }.sanitized();
+                let tuning = settings.media_tuning();
+                assert_eq!(tuning.connections, usize::from(connections));
+                assert_eq!(tuning.readahead_chunks, (u64::from(connections) * 2).max(4));
+                assert_eq!(tuning.prefetch_connections, (usize::from(connections) / 3).max(1));
+                assert_eq!(tuning.cache_limit, u64::from(cache_limit_gb) * (1 << 30));
+                assert_eq!((tuning.max_age_days, tuning.image_limit, tuning.notify),
+                           (17, 64 << 20, false));
+            }
+        }
     }
 
     #[test]

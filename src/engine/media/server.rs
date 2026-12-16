@@ -35,7 +35,7 @@ use crate::error::AppResult;
 /// Bound port and token.
 ///
 /// # Errors
-/// [`AppError::Io`] if no local port can be bound.
+/// [`crate::error::AppError::Io`] if no local port can be bound.
 pub async fn start(manager: Arc<MediaManager>) -> AppResult<ServerInfo> {
     let mut raw = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut raw);

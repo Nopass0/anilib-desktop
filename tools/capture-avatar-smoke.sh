@@ -33,7 +33,7 @@ env -u ZED_HEADLESS -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
   >"$out/fixture.log" 2>&1 &
 app=$!
 trap 'kill "$app" "$wm" 2>/dev/null || true' EXIT
-for state in A B GUEST; do
+for state in A B MISSING GUEST; do
   for _ in {1..100}; do
     grep -q "PROFILE_FIXTURE_$state" "$out/fixture.log" && break
     kill -0 "$app" 2>/dev/null || { cat "$out/fixture.log"; exit 1; }
@@ -78,5 +78,6 @@ for state in A B GUEST; do
   fi
 done
 wait "$app"
+python3 tools/verify-avatar-frame.py --compare-a-b "$out/A.png" "$out/B.png"
 cat "$out/fixture.log"
 echo ANILIB_NATIVE_AVATAR_PIXELS_PASS

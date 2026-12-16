@@ -540,6 +540,19 @@ mod tests {
                 await_capture(&captures, "B", &executor).await;
                 view.update(cx, |state, cx| {
                     state.cancel(cx);
+                    state.generation = 5;
+                    state.phase = phase(11);
+                    state.finish_avatar(3, 9, Some(second.clone()), cx);
+                    state.finish_avatar(5, 11, None, cx);
+                    assert!(state.avatar.is_none());
+                }).unwrap();
+                fixture_window.update(cx, |_, window, _| {
+                    window.on_next_frame(|_, _| println!("PROFILE_FIXTURE_MISSING"));
+                    window.refresh();
+                }).unwrap();
+                await_capture(&captures, "MISSING", &executor).await;
+                view.update(cx, |state, cx| {
+                    state.cancel(cx);
                     state.finish_avatar(3, 9, Some(second), cx);
                     assert!(state.avatar.is_none());
                 }).unwrap();
