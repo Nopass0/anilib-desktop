@@ -98,3 +98,53 @@ test('capture phases are read-only and require all fixed guest/top readiness fla
   }
   assert.equal(captureReady(null),false);
 });
+
+import {selectors,sampleTitlebar,validateSample,geometryReceipt} from './titlebar-geometry.mjs';
+const rev='a'.repeat(40), sha='b'.repeat(64);
+function fixtureGeometry() {
+  return {viewport:[976,704],devicePixelRatio:1,bounds:Object.fromEntries(
+    Object.keys(selectors).map((key,i)=>[key,{x:i*20+.125,y:4,width:18.25,height:28}]))};
+}
+const pngReceipt={engine:'tauri',revision:rev,sha256:sha,size:[976,704],dpi:96,
+  platform:'windows-2022',theme:'warm',fixture:'guest-settings-connections-3-v1',
+  screen:'settings',phase:'settled-reduced-motion'};
+test('strict geometry and actual PNG linkage, allowing subpixel rounding',()=>{
+  const a=fixtureGeometry(), b=structuredClone(a);
+  b.bounds.search.x+=.0625;
+  const receipt=geometryReceipt(a,b,pngReceipt,sha,rev);
+  assert.equal(receipt.pngSha256,sha);
+  assert.deepEqual(receipt.before,a.bounds);assert.deepEqual(receipt.after,b.bounds);
+  assert.equal(receipt.units,'css-pixel');
+  for(const [r,s,v] of [[pngReceipt,'c'.repeat(64),rev],[pngReceipt,sha,'d'.repeat(40)],
+    [{...pngReceipt,dpi:120},sha,rev],[{...pngReceipt,fixture:'other'},sha,rev]]) {
+    assert.throws(()=>geometryReceipt(a,b,r,s,v));
+  }
+  b.bounds.search.x+=.25;
+  assert.throws(()=>geometryReceipt(a,b,pngReceipt,sha,rev),/geometry changed/);
+});
+test('geometry rejects malformed, missing, clipped and scaled bounds',()=>{
+  for(const change of [
+    s=>{delete s.bounds.guest},s=>{s.bounds.unknown={x:0,y:0,width:1,height:1}},
+    s=>{s.bounds.search.width=0},s=>{s.bounds.search.x=NaN},s=>{s.bounds.search.x='1'},
+    s=>{s.bounds.search.y=-.5},s=>{s.bounds.close.x=970},s=>{s.bounds.close.y=700},
+    s=>{s.bounds.brand.secret='unexpected'},s=>{s.viewport=[1360,704]},
+    s=>{s.devicePixelRatio=1.25},s=>{s.extra='unexpected'},
+  ]) { const s=fixtureGeometry();change(s);assert.throws(()=>validateSample(s)); }
+  const s=fixtureGeometry();s.bounds.search.x=-.0625;assert.equal(validateSample(s),s);
+});
+test('DOM sampler returns only numeric rectangles and refuses missing, duplicate or hidden elements',()=>{
+  const rect={x:1,y:2,width:3,height:4,left:1,right:4,top:2,bottom:6};
+  let mode='normal';
+  const element={getBoundingClientRect:()=>rect, textContent:'do not export'};
+  globalThis.document={querySelectorAll:selector=>selector!==selectors.guest || mode==='normal'
+    ? [element] : mode==='duplicate' ? [element,element] : mode==='missing' ? [] : [element]};
+  globalThis.window={innerWidth:976,innerHeight:704,devicePixelRatio:1};
+  globalThis.getComputedStyle=()=>({visibility:mode==='hidden'?'hidden':'visible'});
+  try {
+    const observed=sampleTitlebar(selectors);
+    assert.deepEqual(observed.bounds.guest,{x:1,y:2,width:3,height:4});
+    assert.equal(JSON.stringify(observed).includes('do not export'),false);
+    validateSample(observed);
+    for(const value of ['missing','duplicate','hidden']) {mode=value;assert.equal(sampleTitlebar(selectors),null);}
+  } finally {delete globalThis.document;delete globalThis.window;delete globalThis.getComputedStyle;}
+});

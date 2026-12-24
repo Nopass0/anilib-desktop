@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
+import {writeFileSync} from 'node:fs';
+import {selectors, sampleTitlebar, validateSample} from './titlebar-geometry.mjs';
 
 const origins = new Set(['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost']);
 const sliderLabel = 'Соединения';
@@ -187,7 +189,7 @@ export function captureReady(value) {
     .every(key => value?.[key] === true);
 }
 
-async function probe(port, phase) {
+async function probe(port, phase, geometryPath) {
   const {before, after} = phaseValues(phase);
   const entry = await until(
     async () => readyTarget(await readTargets(port), port), Boolean, 'owned Tauri page',
@@ -287,12 +289,19 @@ async function probe(port, phase) {
       await until(readCapture, captureReady, 'owned guest Settings top');
       await sleep(250);
       assert.ok(captureReady(await readCapture()), 'guest Settings top changed during settle');
+      // No DOM text, attributes, account values or page URLs leave the fixture.
+      const sample = validateSample(await evalValue(call,
+        `(${sampleTitlebar.toString()})(${JSON.stringify(selectors)})`));
+      writeFileSync(geometryPath, JSON.stringify(sample), {flag:'wx'});
     }
   });
   console.log(`ANILIB_CONNECTIONS_WEBVIEW_${phase.toUpperCase()}_${after}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  assert.equal(process.argv.length, 4, 'usage: node probe.mjs PORT capture|capture-check|edit|reopen');
-  await probe(Number(process.argv[2]), process.argv[3]);
+  const phase = process.argv[3];
+  const capture = phase === 'capture' || phase === 'capture-check';
+  assert.equal(process.argv.length, capture ? 5 : 4,
+    'usage: node probe.mjs PORT capture|capture-check SAMPLE_PATH or edit|reopen');
+  await probe(Number(process.argv[2]), phase, process.argv[4]);
 }

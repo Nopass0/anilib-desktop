@@ -149,12 +149,20 @@ function Run-Phase([string]$Phase, [string]$ConfigPath, [string]$ExpectedDirecto
     }
     if ($Phase -eq 'capture') { Set-PairClientSize $app }
     $portArg = $port.ToString([Globalization.CultureInfo]::InvariantCulture)
-    & node $probe $portArg $Phase
+    if ($Phase -eq 'capture') {
+      $beforeGeometry = Join-Path $root 'titlebar-before.json'
+      $afterGeometry = Join-Path $root 'titlebar-after.json'
+      & node $probe $portArg $Phase $beforeGeometry
+    } else {
+      & node $probe $portArg $Phase
+    }
     if ($LASTEXITCODE -ne 0) { throw "Native Settings phase failed: $Phase" }
     if ($Phase -eq 'capture') {
       Save-PairClient $app $captureDir $revision
-      & node $probe $portArg 'capture-check'
+      & node $probe $portArg 'capture-check' $afterGeometry
       if ($LASTEXITCODE -ne 0) { throw 'Post-capture owned Settings proof failed.' }
+      & node (Join-Path $PSScriptRoot 'titlebar-geometry.mjs') $beforeGeometry $afterGeometry $captureDir $revision
+      if ($LASTEXITCODE -ne 0) { throw 'Native titlebar geometry receipt failed.' }
     }
     if ($Phase -eq 'edit') {
       # The frontend renders optimistically and debounces its backend write.
