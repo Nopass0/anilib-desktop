@@ -44,6 +44,44 @@ def numeric(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def validate_toolbar_layout(bounds, width):
+    """Check responsive flex against measured children, not fixed wing estimates."""
+    def end(key):
+        return bounds[key]["x"] + bounds[key]["width"]
+
+    def near(left, right, message):
+        require(abs(left - right) <= EPSILON, message)
+
+    # Root padding and gaps are product constants; child widths are measured,
+    # including the real brand, account label, and native caption cluster.
+    near(bounds["left"]["x"], 12, "left padding changed")
+    near(bounds["searchBox"]["x"] - end("left"), 12, "left search gap changed")
+    near(bounds["right"]["x"] - end("searchBox"), 12, "right search gap changed")
+    near(end("right"), width, "right wing does not reach client edge")
+    for group, children in (("left", ("brand", "back", "forward")),
+                            ("right", ("random", "keys", "theme", "guest", "windowControls"))):
+        for key in children:
+            require(bounds[group]["x"] - EPSILON <= bounds[key]["x"] and
+                    end(key) <= end(group) + EPSILON, "control outside wing: " + key)
+        for previous, following in zip(children, children[1:]):
+            require(end(previous) <= bounds[following]["x"] + EPSILON,
+                    "titlebar controls overlap: " + previous + "/" + following)
+    require(end("forward") <= bounds["searchBox"]["x"] + EPSILON and
+            end("searchBox") <= bounds["random"]["x"] + EPSILON, "search overlaps controls")
+    # Each wing includes a four-pixel gap to its elastic empty drag strip.
+    # Measure the actual non-shrinking cluster rather than assuming label widths.
+    left_min = end("forward") - bounds["left"]["x"] + 4
+    right_min = end("right") - bounds["random"]["x"] + 4
+    expected = min(600, width - 12 - 24 - left_min - right_min)
+    require(expected > 0, "client cannot fit mandatory toolbar controls")
+    near(bounds["searchBox"]["width"], expected, "search does not fill available width up to 600")
+    near(end("windowControls"), width, "native caption cluster moved")
+    near(bounds["windowControls"]["width"], 132, "caption cluster width changed")
+    for offset, key in enumerate(("minimize", "maximize", "close")):
+        near(bounds[key]["x"], width - 132 + offset * 44, "caption control moved: " + key)
+        near(bounds[key]["width"], 44, "caption control width changed: " + key)
+
+
 def validate(sample):
     require(exact(sample, ("generation", "viewport", "bounds")), "invalid sample schema")
     require(type(sample["generation"]) is int and sample["generation"] > 0,
@@ -63,6 +101,7 @@ def validate(sample):
         require(w > 0 and h > 0 and x >= -EPSILON and y >= -EPSILON and
                 x + w <= 976 + EPSILON and y + h <= 704 + EPSILON,
                 "titlebar rectangle outside client: " + key)
+    validate_toolbar_layout(sample["bounds"], sample["viewport"][0])
     return sample
 
 
@@ -95,11 +134,31 @@ def geometry_receipt(before, after, png_receipt, png_sha, revision):
                 before=before["bounds"], after=after["bounds"])
 
 
+def synthetic_toolbar(width, brand_width=73, guest_width=95):
+    """Pure reference layout for deterministic narrow/wide guard tests only."""
+    left_min = brand_width + 10 + 26 + 26 + 3 * 4
+    right_min = 26 + 26 + 30 + guest_width + 132 + 8 + 5 * 4
+    search_width = min(600, width - 12 - 24 - left_min - right_min)
+    left_width = max(left_min, min((width - 12 - 24 - search_width) / 2,
+                                  width - 12 - 24 - search_width - right_min))
+    right_x = 12 + left_width + 12 + search_width + 12
+    box = lambda x, w, y=7, h=26: dict(x=x, y=y, width=w, height=h)
+    random_x = width - right_min + 4
+    return dict(titlebar=box(0,width,0,40), left=box(12,left_width,0,39),
+                brand=box(12,brand_width,0,39), back=box(12+brand_width+14,26),
+                forward=box(12+brand_width+44,26), search=None,
+                searchBox=box(12+left_width+12,search_width,6,28),
+                right=box(right_x,width-right_x,0,39), random=box(random_x,26),
+                keys=box(random_x+30,26), theme=box(random_x+60,30,5,30),
+                guest=box(random_x+94,guest_width,6,27), windowControls=box(width-132,132,0,39),
+                minimize=box(width-132,44,0,39), maximize=box(width-88,44,0,39),
+                close=box(width-44,44,0,39))
+
+
 class GuardTests(unittest.TestCase):
     def setUp(self):
         self.sample = dict(generation=1, viewport=[976, 704],
-                           bounds={k: dict(x=1.5, y=2, width=3, height=4) for k in KEYS})
-        self.sample["bounds"]["search"] = None
+                           bounds=synthetic_toolbar(976))
         self.sha, self.revision = "a" * 64, "b" * 40
         self.png = dict(**IDENTITY, revision=self.revision, sha256=self.sha, size=[976, 704], dpi=96)
 
@@ -117,9 +176,38 @@ class GuardTests(unittest.TestCase):
     def test_new_stable_frame(self):
         next_sample = copy.deepcopy(self.sample)
         next_sample["generation"] = 2
-        next_sample["bounds"]["brand"]["x"] += EPSILON
+        next_sample["bounds"]["brand"]["y"] += EPSILON
         result = self.verify(after=next_sample)
         self.assertEqual(result["afterGeneration"], 2)
+
+    def test_responsive_layout_uses_actual_child_minimums(self):
+        for width, expected in ((752,232),(960,440),(976,456),(1360,600)):
+            with self.subTest(width=width):
+                bounds=synthetic_toolbar(width)
+                self.assertEqual(bounds["searchBox"]["width"],expected)
+                validate_toolbar_layout(bounds,width)
+        longer=synthetic_toolbar(976,brand_width=83,guest_width=110)
+        self.assertEqual(longer["searchBox"]["width"],431)
+        validate_toolbar_layout(longer,976)
+
+    def test_rejects_old_overlap_and_unused_available_width(self):
+        old=synthetic_toolbar(976)
+        old["left"].update(width=307)
+        old["searchBox"].update(x=331,width=326)
+        old["right"].update(x=669,width=307)
+        old["random"].update(x=643)
+        with self.assertRaises(ValueError):
+            validate_toolbar_layout(old,976)
+        unused=synthetic_toolbar(976)
+        unused["searchBox"]["width"]-=10
+        unused["right"]["x"]-=10
+        unused["right"]["width"]+=10
+        with self.assertRaisesRegex(ValueError,"search does not fill"):
+            validate_toolbar_layout(unused,976)
+        moved=synthetic_toolbar(976)
+        moved["close"]["x"]-=1
+        with self.assertRaisesRegex(ValueError,"caption control moved"):
+            validate_toolbar_layout(moved,976)
 
     def test_bad_samples(self):
         edits = [

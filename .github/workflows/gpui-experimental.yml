@@ -31,6 +31,8 @@ jobs:
           cargo test --locked --bin anilib-native ui::tuning_steps::
       - name: Test independent Settings pair predicates
         run: cargo test --locked --bin anilib-native settings_pair
+      - name: Test native toolbar flex contract
+        run: cargo test --locked --bin anilib-native ui::chrome::tests::
       - name: Test titlebar geometry receipt guard
         run: python -B platform/windows/titlebar-geometry.py --self-test
       - name: Test playback preference trace verifier

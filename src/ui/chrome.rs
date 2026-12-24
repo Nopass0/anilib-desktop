@@ -133,10 +133,16 @@ fn drag_area(element: Div, _slot: usize) -> Div {
     })
 }
 
-/// Reserve equal left and right toolbar real estate while allowing the 600px search to shrink.
-fn search_width(viewport: f32, controls: bool) -> f32 {
-    let wings = if controls { 650.0 } else { 380.0 };
-    (viewport - wings).clamp(100.0, 600.0)
+/// Match the desktop flex contract: a zero-basis wing may grow, but its
+/// non-shrinking controls and automatic min-content width take precedence.
+fn titlebar_wing() -> Div {
+    div().h_full().flex_1().flex_shrink_0().flex().items_center().gap_1()
+}
+
+/// Allocate up to 600px for search; when the actual wings need more room,
+/// shrink search rather than letting a wing's controls overflow into it.
+fn titlebar_search() -> Div {
+    div().w(px(600.0)).min_w(px(0.0)).flex_initial()
 }
 
 impl WindowState {
@@ -160,14 +166,14 @@ impl WindowState {
             .child(div().flex().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD)
                 .child("Ani").child(div().text_color(rgb(p.accent)).child("Lib"))), 0);
 
-        let search = div().id("native-search").tab_stop(true).track_focus(&self.search_focus)
+        let search = titlebar_search().id("native-search").tab_stop(true).track_focus(&self.search_focus)
             .on_key_down(cx.listener(Self::edit_search))
             .on_click(cx.listener(|state, _, window, cx| {
                 state.search_focus.focus(window);
                 cx.notify();
             }))
-            .w(px(search_width(window.viewport_size().width.into(), controls))).h(px(28.0))
-            .flex_none().flex().items_center().overflow_hidden().gap_2().pl(px(10.0)).pr(px(6.0))
+            .h(px(28.0))
+            .flex().items_center().overflow_hidden().gap_2().pl(px(10.0)).pr(px(6.0))
             .rounded(px(8.0)).bg(rgb(p.control)).border_1().hover(|s| s.bg(rgb(p.hover)))
             .border_color(rgb(if search_focused { p.accent } else { p.border }))
             .cursor(gpui::CursorStyle::IBeam)
@@ -179,16 +185,16 @@ impl WindowState {
                 .border_color(rgb(p.border)).text_color(rgb(p.dim))
                 .child(if search_focused { "Enter" } else { "Ctrl K" }));
 
-        let left = div().h_full().flex_1().min_w_0().flex().items_center().gap_1()
+        let left = titlebar_wing()
             .children(std::iter::once(measured!(geometry, "brand", brand)))
             .children(std::iter::once(measured!(geometry, "back", icon_button("history-back", "back", "Назад · Alt+←", p, back)
                 .when(back, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(false, w, cx)))))))
             .children(std::iter::once(measured!(geometry, "forward", icon_button("history-forward", "forward", "Вперёд · Alt+→", p, forward)
                 .when(forward, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(true, w, cx)))))))
-            .child(drag_area(div().flex_1().h_full(), 1));
+            .child(drag_area(div().flex_1().min_w_0().h_full(), 1));
 
-        let right = div().h_full().flex_1().min_w_0().flex().items_center().justify_end().gap_1()
-            .child(drag_area(div().flex_1().h_full(), 2))
+        let right = titlebar_wing().justify_end()
+            .child(drag_area(div().flex_1().min_w_0().h_full(), 2))
             .children(std::iter::once(measured!(geometry, "random", icon_button("title-random", "dice", "Случайный тайтл с текущей страницы", p, can_pick)
                 .when(can_pick, |b| b.on_click(cx.listener(|s, _, w, cx| {
                     if let Content::Feed(feed) = &s.content {
@@ -267,9 +273,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_scales_like_the_desktop_toolbar() {
-        assert_eq!(search_width(1360.0, true), 600.0);
-        assert_eq!(search_width(960.0, true), 310.0);
-        assert!(search_width(700.0, true) >= 100.0);
+    fn toolbar_flex_contract_uses_intrinsic_wings_and_shrinkable_search() {
+        let mut wing = titlebar_wing();
+        let style = wing.style();
+        assert_eq!(style.flex_grow, Some(1.0));
+        assert_eq!(style.flex_shrink, Some(0.0));
+        assert_eq!(style.flex_basis, Some(gpui::relative(0.0).into()));
+        // Unset means GPUI Style's automatic minimum, not an explicit zero.
+        assert_eq!(style.min_size.width, None);
+
+        let mut search = titlebar_search();
+        let style = search.style();
+        assert_eq!(style.flex_grow, Some(0.0));
+        assert_eq!(style.flex_shrink, Some(1.0));
+        assert_eq!(style.flex_basis, Some(gpui::Length::Auto));
+        assert_eq!(style.size.width, Some(px(600.0).into()));
+        assert_eq!(style.min_size.width, Some(px(0.0).into()));
     }
 }
