@@ -97,6 +97,35 @@ def validate(sample):
     return dict(bounds=bounds,pageClip=clip,visible=visible)
 
 
+
+def check_settings_spacing(bounds):
+    """Native 976×704 fixture: target the source-backed Tauri spacing only.
+
+    This is not a pixel-comparison substitute. The independent settings
+    section scroll viewport and full PNG receipt checks remain in place.
+    """
+    def near(value, expected, label, tolerance=1.0):
+        require(abs(value-expected)<=tolerance, "Settings spacing differs: "+label)
+    heading, nav, panel = (bounds[k] for k in ("heading", "sectionNav", "appearancePanel"))
+    page, rail = bounds["page"], bounds["rail"]
+    near(page["x"], rail["x"]+rail["width"], "rail/page")
+    for key in ("heading", "sectionNav", "appearancePanel"):
+        rect=bounds[key]
+        near(rect["x"]-page["x"], 8, key+" left inset")
+        near(page["x"]+page["width"]-rect["x"]-rect["width"], 34, key+" right inset")
+    near(heading["y"]-page["y"], 22, "heading top inset")
+    near(heading["height"], 25.2, "heading line height")
+    near(nav["y"]-heading["y"]-heading["height"], 22, "heading/nav gap")
+    near(panel["y"]-nav["y"]-nav["height"], 36, "nav/section anchor gap")
+    filter_box, grid = bounds["themeFilter"], bounds["themeGrid"]
+    near(filter_box["width"], 194, "Settings filter intrinsic width")
+    near(filter_box["height"], 30, "Settings filter height")
+    near(grid["width"], panel["width"]-34, "theme grid content width")
+    near(grid["y"]-filter_box["y"]-filter_box["height"], 10, "filter/grid gap")
+    for key in ("firstTile", "secondTile"):
+        near(bounds[key]["width"], (grid["width"]-4*10)/5, key+" grid track")
+
+
 def layout_receipt(before, after, png_receipt, png_sha, revision):
     a,b=validate(before),validate(after)
     require(type(png_receipt) is dict, "invalid PNG receipt")
@@ -147,6 +176,22 @@ class GuardTests(unittest.TestCase):
         return layout_receipt(self.sample if before is None else before,
                               self.sample if after is None else after,
                               self.png if receipt is None else receipt,self.sha,self.revision)
+
+    def test_spacing_guard_rejects_former_wider_layout_and_checks_new_targets(self):
+        with self.assertRaisesRegex(ValueError, "Settings spacing differs"):
+            check_settings_spacing(self.sample["bounds"])
+        target=copy.deepcopy(self.sample["bounds"])
+        box=lambda x,y,w,h:dict(x=x,y=y,width=w,height=h)
+        target.update(heading=box(66,62,876,25.2),sectionNav=box(66,109.2,876,75.5),
+            appearancePanel=box(66,220.7,876,1300),themeFilter=box(83,277.7,194,30),
+            themeGrid=box(83,317.7,842,1180),firstTile=box(83,317.7,160.390625,129),
+            secondTile=box(253.390625,317.7,160.390625,129))
+        check_settings_spacing(target)
+        for key,field,amount in (("themeFilter","width",86), ("appearancePanel","width",10),
+                                 ("heading","y",-4), ("themeGrid","y",4)):
+            broken=copy.deepcopy(target); broken[key][field]+=amount
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,"Settings spacing differs"):
+                check_settings_spacing(broken)
 
     def test_partial_panel_and_grid_but_non_scrolling_header(self):
         r=self.verify()
@@ -210,6 +255,8 @@ def main(argv):
     png_sha=hashlib.sha256((directory/"settings-client.png").read_bytes()).hexdigest()
     png_receipt=decode((directory/"settings-client.json").read_text(encoding="utf-8"))
     receipt=layout_receipt(before,after,png_receipt,png_sha,argv[3])
+    for snap in (receipt["before"],receipt["after"]):
+        check_settings_spacing(snap["bounds"])
     with (directory/"settings-layout-geometry.json").open("x",encoding="utf-8") as file:
         json.dump(receipt,file,ensure_ascii=True,separators=(",",":"),allow_nan=False)
 

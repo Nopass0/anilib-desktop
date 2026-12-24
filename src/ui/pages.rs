@@ -57,6 +57,40 @@ fn poster_width(available: f32) -> f32 {
     ((available + 14.0) / columns - 14.0).floor().max(142.0)
 }
 
+// Tauri's WebView page reserves a 10px scrollbar in addition to the 8/24px
+// insets, even where we keep GPUI's independent scroll viewport. The Settings
+// grid uses minmax(150px, 1fr), 10px gaps and 16px panel padding + 1px border.
+const SETTINGS_SCROLLBAR_GUTTER: f32 = 10.0;
+const SETTINGS_LEFT_INSET: f32 = 8.0;
+const SETTINGS_RIGHT_INSET: f32 = 24.0;
+const SETTINGS_MAX_WIDTH: f32 = 1100.0;
+const SETTINGS_GRID_MIN_TRACK: f32 = 150.0;
+const SETTINGS_GRID_GAP: f32 = 10.0;
+// Native Tauri's default text input measured 194 logical pixels at 96 DPI.
+// This is Settings-only; the quick theme picker still fills its wider panel.
+const SETTINGS_THEME_FILTER_WIDTH: f32 = 194.0;
+
+fn settings_theme_tile_width(viewport: f32) -> f32 {
+    let content = (viewport - 58.0 - SETTINGS_LEFT_INSET - SETTINGS_RIGHT_INSET
+        - SETTINGS_SCROLLBAR_GUTTER).clamp(0.0, SETTINGS_MAX_WIDTH);
+    let grid = (content - 2.0 * 17.0).max(0.0);
+    let columns = ((grid + SETTINGS_GRID_GAP) / (SETTINGS_GRID_MIN_TRACK + SETTINGS_GRID_GAP))
+        .floor().max(1.0);
+    let track = (grid - SETTINGS_GRID_GAP * (columns - 1.0)) / columns;
+    // Quantize down by a CSS layout subpixel rather than a whole pixel;
+    // never wrap the last card because tracks rounded upward.
+    ((track * 64.0).floor() / 64.0).min(grid)
+}
+
+#[cfg(test)]
+#[test]
+fn settings_pair_theme_tracks_reserve_scrollbar_and_fit_widths() {
+    assert_eq!(settings_theme_tile_width(976.0), 160.390625);
+    assert_eq!(settings_theme_tile_width(1360.0), 169.328125);
+    assert_eq!(settings_theme_tile_width(250.0), 116.0);
+    assert_eq!(settings_theme_tile_width(125.0), 0.0);
+}
+
 fn badge_surface() -> Div {
     div().flex().items_center().h(px(19.0)).gap_1().px(px(6.0)).rounded(px(5.0))
         .border_1().border_color(gpui::rgba(0xffffff1a)).bg(gpui::rgba(0x1010128c))
@@ -235,7 +269,8 @@ impl WindowState {
             .children(std::iter::once(layout_measured!(_layout, match _index {
                 Some(0) => Some("firstPreview"), Some(1) => Some("secondPreview"), _ => None,
             }, preview)))
-            .child(div().text_size(px(12.0)).text_color(rgb(if active { palette.text } else { palette.muted }))
+            .child(div().text_size(px(12.0)).when(_index.is_some(), |d| d.line_height(px(18.0)))
+                .text_color(rgb(if active { palette.text } else { palette.muted }))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(format!("{} · {}", theme.name, theme.description)))
             .on_click(cx.listener(move |s, _, _, cx| s.select_theme(theme, cx)))
@@ -334,8 +369,8 @@ impl WindowState {
             .bg(rgb(p.chrome)).border_1().border_color(rgb(p.border))
             .children(SECTIONS.iter().enumerate().map(|(i, (label, _, _))|
                 layout_measured!(_layout, match i { 0 => Some("appearanceNav"), 9 => Some("accountNav"), _ => None }, div().id(("settings-section", i)).focusable().tab_stop(true).cursor_pointer()
-                    .h(px(27.0)).flex().items_center().px(px(11.0)).rounded(px(8.0))
-                    .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.muted))
+                    .h(px(28.75)).flex().items_center().px(px(11.0)).rounded(px(8.0))
+                    .text_size(px(12.5)).line_height(px(18.75)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.muted))
                     .hover(|d| d.bg(rgb(p.control)).text_color(rgb(p.text)))
                     .focus(|d| d.bg(rgb(p.control))).child(*label)
                     .on_click(cx.listener(move |s, _, _, cx| { s.scroll_settings_to(i); cx.notify(); }))
@@ -351,10 +386,7 @@ impl WindowState {
         let matches: Vec<_> = themes::all().iter().filter(|theme| theme.matches(&filter)).collect();
         let count = matches.len();
         let available: f32 = window.viewport_size().width.into();
-        // Reserve the main sidebar, horizontal content insets and the panel's padding.
-        let width = (available - 90.0).min(1100.0) - 34.0;
-        let columns = ((width + 10.0) / 160.0).floor().max(1.0);
-        let tile_width = ((width - 10.0 * (columns - 1.0)) / columns).floor().max(150.0);
+        let tile_width = settings_theme_tile_width(available);
         let card = |glyph, title: String, _appearance: bool| panel(p).gap(px(14.0))
             .children(std::iter::once(layout_measured!(_layout, _appearance.then_some("appearanceHeading"),
                 div().flex().items_center().gap(px(12.0))
@@ -369,12 +401,16 @@ impl WindowState {
             .child(control);
 
         let sections = div().id("settings-sections").track_scroll(&self.settings_scroll)
-            .min_h_0().flex_1().overflow_y_scroll().flex().flex_col().gap(px(18.0)).pb(px(48.0))
+            // Tauri has an empty section anchor between the navbar and card,
+            // so its two grid gaps total 36px. Keep the existing scroll owner.
+            .min_h_0().flex_1().mt(px(18.0)).overflow_y_scroll().flex().flex_col().gap(px(18.0)).pb(px(48.0))
             .children(SECTIONS.iter().enumerate().map(|(i, (_, name, glyph))| {
                 let body = match i {
                     0 => card(glyph, format!("Оформление ({} тем)", themes::all().len()), true)
+                        .child(div().flex().flex_col().gap(px(10.0)).min_w_0()
                         .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
-                            .children(std::iter::once(layout_measured!(_layout, Some("themeFilter"), self.theme_search(window, cx))))
+                            .children(std::iter::once(layout_measured!(_layout, Some("themeFilter"),
+                                self.theme_search(window, cx).w(px(SETTINGS_THEME_FILTER_WIDTH)).max_w_full())))
                             .when(!self.theme_search.is_empty(), |d| d.child(
                                 div().id("clear-theme-filter").tab_stop(true).cursor_pointer().px(px(10.0))
                                     .text_size(px(12.5)).text_color(rgb(p.muted))
@@ -392,7 +428,7 @@ impl WindowState {
                                 .when(count == 0, |d| d.child(div().text_sm().text_color(rgb(p.muted)).child("Темы не найдены.")))
                                 .children(matches.iter().enumerate().map(|(i,t)|
                                     layout_measured!(_layout, match i { 0 => Some("firstTile"), 1 => Some("secondTile"), _ => None },
-                                        self.theme_card(t, tile_width, cx, _layout, Some(i))))))))
+                                        self.theme_card(t, tile_width, cx, _layout, Some(i)))))))))
                         .when(!self.preferences.available() || self.theme_write_failed, |d| d.child(
                             div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
                                 "Не удалось сохранить настройки. Выбор действует в этой сессии."))),
@@ -462,11 +498,12 @@ impl WindowState {
                 layout_measured!(_layout, (i == 0).then_some("appearancePanel"), body.flex_none())
             }));
         div().id("settings-layout").w_full().h_full().min_w_0().min_h_0().flex_1()
-            .pt(px(14.0)).pr(px(24.0)).pl(px(8.0)).flex()
-            .child(div().w_full().max_w(px(1100.0)).min_h_0().flex().flex_col().gap(px(18.0))
+            .pt(px(18.0)).pr(px(SETTINGS_RIGHT_INSET + SETTINGS_SCROLLBAR_GUTTER))
+            .pl(px(SETTINGS_LEFT_INSET)).flex()
+            .child(div().w_full().max_w(px(SETTINGS_MAX_WIDTH)).min_h_0().flex().flex_col().gap(px(18.0))
                 .children(std::iter::once(layout_measured!(_layout, Some("heading"),
-                    div().flex_none().my(px(4.0)).text_size(px(21.0)).font_weight(FontWeight::SEMIBOLD)
-                        .child("Настройки"))))
+                    div().flex_none().my(px(4.0)).h(px(25.2)).text_size(px(21.0))
+                        .line_height(px(25.2)).font_weight(FontWeight::SEMIBOLD).child("Настройки"))))
                 .children(std::iter::once(layout_measured!(_layout, Some("sectionNav"), nav))).child(sections))
     }
 
