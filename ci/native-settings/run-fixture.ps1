@@ -1,10 +1,11 @@
 [CmdletBinding()]
-param()
+param([switch]$CaptureSettings)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
   throw 'The native Settings fixture requires an isolated GitHub-hosted Windows runner.'
 }
+if ($CaptureSettings) { . (Join-Path $PSScriptRoot 'capture-settings.ps1') }
 $workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
 $expectedExe = [IO.Path]::GetFullPath((Join-Path $workspace 'src-tauri/target/release/anilib-desktop.exe'))
 $productionExe = (Resolve-Path -LiteralPath $expectedExe).Path
@@ -104,6 +105,9 @@ function Get-EditedSettingsFlags([string]$ConfigPath, [string]$ExpectedDirectory
     theme = ($saved.theme -ceq 'warm')
     downloads = ($saved.downloadsDir -ceq $ExpectedDirectory)
     reduceMotion = ($saved.reduceMotion -is [bool] -and $saved.reduceMotion)
+    animations = ($saved.animations -ceq 'none')
+    cacheLimitGb = (($saved.cacheLimitGb -is [int] -or $saved.cacheLimitGb -is [long]) -and $saved.cacheLimitGb -eq 17)
+    seekStep = (($saved.seekStep -is [int] -or $saved.seekStep -is [long]) -and $saved.seekStep -eq 13)
     onboarding = ($saved.onboardingCompleted -is [bool] -and $saved.onboardingCompleted)
   }
 }
@@ -143,9 +147,15 @@ function Run-Phase([string]$Phase, [string]$ConfigPath, [string]$ExpectedDirecto
     if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) {
       throw 'The launched process has no native window.'
     }
+    if ($Phase -eq 'capture') { Set-PairClientSize $app }
     $portArg = $port.ToString([Globalization.CultureInfo]::InvariantCulture)
     & node $probe $portArg $Phase
     if ($LASTEXITCODE -ne 0) { throw "Native Settings phase failed: $Phase" }
+    if ($Phase -eq 'capture') {
+      Save-PairClient $app $captureDir $revision
+      & node $probe $portArg 'capture-check'
+      if ($LASTEXITCODE -ne 0) { throw 'Post-capture owned Settings proof failed.' }
+    }
     if ($Phase -eq 'edit') {
       # The frontend renders optimistically and debounces its backend write.
       # Require the real file to settle while the edited app is still alive.
@@ -179,7 +189,7 @@ try {
   # This is an already-configured, logged-out profile. First-run onboarding is
   # covered separately and would intentionally overlay the navigation rail.
   $seed = @{ connections = 3; theme = 'warm'; reduceMotion = $true; downloadsDir = $downloads;
-             onboardingCompleted = $true }
+             animations = 'none'; cacheLimitGb = 17; seekStep = 13; onboardingCompleted = $true }
   [IO.File]::WriteAllText($config, ($seed | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
   $proxy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
   $proxy.Start()
@@ -188,6 +198,24 @@ try {
   $env:HTTPS_PROXY = $loopbackProxy
   $env:ALL_PROXY = $loopbackProxy
   $env:NO_PROXY = '127.0.0.1,localhost,tauri.localhost,ipc.localhost'
+  if ($CaptureSettings) {
+    $revision = (& git -C $workspace rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[0-9a-f]{40}$' -or
+        $revision -cne $env:GITHUB_SHA -or $env:ImageOS -cne 'win22') {
+      throw 'Expected exact Windows-2022 CI checkout.'
+    }
+    $captureDir = Join-Path $root 'settings-pair'
+    $captureOutput = Join-Path (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path 'anilib-tauri-settings-pair'
+    if (Test-Path -LiteralPath $captureOutput) { throw 'A capture output already exists.' }
+    $seedHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+    $seedStamp = (Get-Item -LiteralPath $config).LastWriteTimeUtc.Ticks
+    Run-Phase -Phase 'capture'
+    if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $seedHash -or
+        (Get-Item -LiteralPath $config).LastWriteTimeUtc.Ticks -ne $seedStamp -or
+        (Test-Path -LiteralPath (Join-Path $configDirectory 'auth.json'))) {
+      throw 'Read-only capture changed fixture settings or created authentication.'
+    }
+  }
   Run-Phase -Phase 'edit' -ConfigPath $config -ExpectedDirectory $downloads
   $afterClose = Get-EditedSettingsFlags $config $downloads
   if ($false -in $afterClose.Values) {
@@ -202,6 +230,11 @@ try {
   }
   if (Test-Path -LiteralPath (Join-Path $configDirectory 'auth.json')) {
     throw 'This logged-out test must not create an authentication file.'
+  }
+  if ($CaptureSettings) {
+    if (Test-Path -LiteralPath $captureOutput) { throw 'A capture output appeared unexpectedly.' }
+    Move-Item -LiteralPath $captureDir -Destination $captureOutput
+    Write-Output 'ANILIB_TAURI_SETTINGS_PAIR_CAPTURE_PASS'
   }
 } finally {
   if ($null -ne $proxy) { $proxy.Stop() }

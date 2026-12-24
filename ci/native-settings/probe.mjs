@@ -53,9 +53,11 @@ export function readyTarget(entries, port) {
 
 export function phaseValues(phase) {
   switch (phase) {
+    case 'capture':
+    case 'capture-check': return {before: 3, after: 3};
     case 'edit': return {before: 3, after: 7};
     case 'reopen': return {before: 7, after: 7};
-    default: throw new Error('use edit or reopen');
+    default: throw new Error('use capture, capture-check, edit or reopen');
   }
 }
 
@@ -134,8 +136,9 @@ async function until(observe, accepted, name) {
 
 async function clickElement(call, selector) {
   const rect = await until(() => evalValue(call, `(() => {
-    const e = document.querySelector(${JSON.stringify(selector)});
-    if (!e) return null;
+    const entries = document.querySelectorAll(${JSON.stringify(selector)});
+    if (entries.length !== 1) return null;
+    const e = entries[0];
     e.scrollIntoView({block:'center'});
     const r = e.getBoundingClientRect();
     const x = r.x+r.width/2, y = r.y+r.height/2;
@@ -152,6 +155,38 @@ export function settingsEntryFlags(value) {
     .map(key => [key, value?.[key] === true]));
 }
 
+// Compare only synthetic non-default values. No account state or DOM text
+// leaves the owned WebView2 process.
+export function settingsRoute(hash) {
+  return typeof hash === 'string' && hash.split('?')[0] === '#/settings';
+}
+
+// Visible layout boxes (not viewport intersection or pixel/occlusion proof).
+export function rangeRendered(input, title, style = getComputedStyle) {
+  const rendered = node => {
+    if (!node) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && style(node).visibility === 'visible';
+  };
+  return rendered(input) && rendered(title);
+}
+
+export function sliderMatches(value, expected, min, max, step = 1) {
+  return value?.value === expected && value.min === min && value.max === max
+    && value.step === step && value.labelMatches === true && value.disabled === false
+    && value.unique === true && value.rendered === true;
+}
+
+export function independentSettingsMatch(value) {
+  return value?.theme === 'warm' && value.motion === 'reduced'
+    && sliderMatches(value.cache, 17, 2, 100) && sliderMatches(value.seek, 13, 2, 60);
+}
+
+export function captureReady(value) {
+  return ['route', 'title', 'guest', 'top', 'fonts', 'unobstructed']
+    .every(key => value?.[key] === true);
+}
+
 async function probe(port, phase) {
   const {before, after} = phaseValues(phase);
   const entry = await until(
@@ -160,6 +195,7 @@ async function probe(port, phase) {
   const slider = `input[type="range"][aria-label="${sliderLabel}"]`;
   await inspect(entry, async call => {
     const settingsLink = 'a[aria-label="Настройки"]';
+    if (phase !== 'capture-check') {
     try {
       await clickElement(call, settingsLink);
     } catch (error) {
@@ -173,30 +209,90 @@ async function probe(port, phase) {
       console.error('Native Settings entry state:', JSON.stringify(settingsEntryFlags(flags)));
       throw error;
     }
+    }
     const read = () => evalValue(call, `(() => {
-      const e=document.querySelector(${JSON.stringify(slider)});
-      if(!location.hash.startsWith('#/settings') || !e) return null;
-      const row=Array.from(document.querySelectorAll('span,div,label')).some(
-        n => n.textContent.trim() === 'Параллельных соединений: ' + e.value);
-      return row ? {value:Number(e.value), focused:document.activeElement===e, min:Number(e.min), max:Number(e.max)} : null;
+      const route = ${settingsRoute.toString()};
+      const rendered = ${rangeRendered.toString()};
+      const entries=document.querySelectorAll(${JSON.stringify(slider)});
+      if(!route(location.hash) || entries.length !== 1) return null;
+      const e=entries[0];
+      const titles=e.closest('.setting')?.querySelectorAll('.setting-title');
+      const row=titles?.length === 1 ? titles[0] : null;
+      return {value:Number(e.value), focused:document.activeElement===e, unique:true,
+        min:Number(e.min), max:Number(e.max), step:Number(e.step),
+        disabled:e.matches(':disabled'), rendered:rendered(e,row), labelMatches:row?.textContent.trim() === 'Параллельных соединений: ' + e.value};
     })()`);
-    await until(read, v => v?.value === before && v.min === 1 && v.max === 12, `connection count ${before}`);
+    await until(read, v => sliderMatches(v, before, 1, 12), `connection count ${before}`);
+    const readIndependent = () => evalValue(call, `(() => {
+      const route = ${settingsRoute.toString()};
+      const rendered = ${rangeRendered.toString()};
+      if (!route(location.hash)) return null;
+      const readRange = (label, unit) => {
+        const entries = document.querySelectorAll('input[type="range"][aria-label="' + label + '"]');
+        if (entries.length !== 1) return null;
+        const e=entries[0];
+        const titles=e.closest('.setting')?.querySelectorAll('.setting-title');
+        const row=titles?.length === 1 ? titles[0] : null;
+        return {value:Number(e.value), min:Number(e.min), max:Number(e.max), unique:true,
+          step:Number(e.step), disabled:e.matches(':disabled'), rendered:rendered(e,row),
+          labelMatches:row?.textContent.trim() === label + ': ' + e.value + ' ' + unit};
+      };
+      return {theme:document.documentElement.dataset.theme,
+        motion:document.documentElement.dataset.motion,
+        cache:readRange('Лимит кэша','ГБ'),seek:readRange('Шаг перемотки','с')};
+    })()`);
+    await until(readIndependent, independentSettingsMatch, 'independent cache, playback and motion settings');
     if (phase === 'edit') {
       await evalValue(call, `document.querySelector(${JSON.stringify(slider)}).focus()`);
-      await until(read, v => v?.value === before && v.focused, 'focused slider');
+      await until(read, v => sliderMatches(v, before, 1, 12) && v.focused, 'focused slider');
       for (let current=before; current<after; current++) {
         const key = {key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39};
         await call('Input.dispatchKeyEvent', {type:'rawKeyDown', ...key});
         await call('Input.dispatchKeyEvent', {type:'keyUp', ...key});
-        await until(read, v => v?.value === current + 1 && v.focused, 'native slider keyboard edit');
+        await until(read, v => sliderMatches(v, current + 1, 1, 12) && v.focused, 'native slider keyboard edit');
       }
     }
-    await until(read, v => v?.value === after, `connection count ${after}`);
+    await until(read, v => sliderMatches(v, after, 1, 12), `connection count ${after}`);
+    await until(readIndependent, independentSettingsMatch, 'unchanged independent settings');
+    if (phase === 'capture' || phase === 'capture-check') {
+      if (phase === 'capture') {
+        // Fresh isolated route only; do not scroll/edit the post-capture check.
+        await evalValue(call, `(() => {
+          const page = document.querySelectorAll('main#page');
+          if (page.length !== 1) return false;
+          page[0].scrollTop=0; page[0].scrollLeft=0; window.scrollTo(0,0);
+          return true;
+        })()`);
+      }
+      const readCapture = () => evalValue(call, `(() => {
+        const route = ${settingsRoute.toString()};
+        const rendered = ${rangeRendered.toString()};
+        const pages=document.querySelectorAll('main#page');
+        const settings=document.querySelectorAll('main#page .settings');
+        const titles=document.querySelectorAll('main#page .settings h1.h1');
+        const page=pages.length===1 ? pages[0] : null;
+        const title=titles.length===1 ? titles[0] : null;
+        const guestRows=Array.from(document.querySelectorAll('main#page .settings .setting-title'))
+          .filter(row=>row.textContent.trim()==='Вы не вошли');
+        const guestButtons=guestRows.length===1 ? guestRows[0].closest('.setting')?.querySelectorAll('button') : null;
+        const guest=guestButtons?.length===1 && guestButtons[0].textContent.trim()==='Войти';
+        const tr=title?.getBoundingClientRect(), pr=page?.getBoundingClientRect();
+        return {route:route(location.hash), title:settings.length===1 && title?.textContent.trim()==='Настройки' && rendered(title,title),
+          guest:guest===true,
+          top:!!(page && tr && pr && page.scrollTop===0 && page.scrollLeft===0 && window.scrollY===0 && window.scrollX===0
+            && tr.top>=pr.top-1 && tr.bottom<=Math.min(pr.bottom,window.innerHeight)+1),
+          fonts:document.fonts.status==='loaded',
+          unobstructed:!document.querySelector('.onb-backdrop[aria-modal="true"],.splash:not(.hide),[role="dialog"][aria-modal="true"]')};
+      })()`);
+      await until(readCapture, captureReady, 'owned guest Settings top');
+      await sleep(250);
+      assert.ok(captureReady(await readCapture()), 'guest Settings top changed during settle');
+    }
   });
   console.log(`ANILIB_CONNECTIONS_WEBVIEW_${phase.toUpperCase()}_${after}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  assert.equal(process.argv.length, 4, 'usage: node probe.mjs PORT edit|reopen');
+  assert.equal(process.argv.length, 4, 'usage: node probe.mjs PORT capture|capture-check|edit|reopen');
   await probe(Number(process.argv[2]), process.argv[3]);
 }

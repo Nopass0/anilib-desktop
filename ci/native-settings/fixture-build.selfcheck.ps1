@@ -74,7 +74,7 @@ try {
   $partial = Get-EditedSettingsFlags $config $downloads
   if ($partial.readable -or $partial.connections) { throw 'A partial file is not persisted.' }
   $fixture = @{ connections = 3; theme = 'warm'; downloadsDir = $downloads;
-                reduceMotion = $true; onboardingCompleted = $true }
+                reduceMotion = $true; animations = 'none'; cacheLimitGb = 17; seekStep = 13; onboardingCompleted = $true }
   [IO.File]::WriteAllText($config, ($fixture | ConvertTo-Json -Compress))
   $rejected = $false
   try { Wait-EditedSettings $config $downloads -TimeoutMs 100 }
@@ -89,6 +89,20 @@ try {
   $wrong = Get-EditedSettingsFlags $config $downloads
   if (-not $wrong.connections -or $wrong.theme) { throw 'An independent change was not distinguished.' }
   $fixture.theme = 'warm'
+  foreach ($case in @(
+    @{ key = 'animations'; wrong = 'full'; expected = 'none' },
+    @{ key = 'cacheLimitGb'; wrong = 10; expected = 17 },
+    @{ key = 'seekStep'; wrong = 10; expected = 13 },
+    @{ key = 'cacheLimitGb'; wrong = '17'; expected = 17 }
+  )) {
+    $fixture[$case.key] = $case.wrong
+    [IO.File]::WriteAllText($config, ($fixture | ConvertTo-Json -Compress))
+    $wrong = Get-EditedSettingsFlags $config $downloads
+    if (-not $wrong.connections -or $wrong[$case.key]) {
+      throw 'Independent cache, playback or motion setting was not distinguished.'
+    }
+    $fixture[$case.key] = $case.expected
+  }
   [IO.File]::WriteAllText($config, ($fixture | ConvertTo-Json -Compress))
   $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $config).Hash
   Wait-EditedSettings $config $downloads -TimeoutMs 100

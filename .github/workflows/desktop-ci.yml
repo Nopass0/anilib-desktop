@@ -63,4 +63,11 @@ jobs:
           node --test ./ci/native-settings/probe.selfcheck.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Native Settings host self-check failed.' }
           ./ci/native-settings/fixture-build.selfcheck.ps1
-          ./ci/native-settings/run-fixture.ps1
+          ./ci/native-settings/run-fixture.ps1 -CaptureSettings
+      - name: Upload owned Tauri Settings pair capture
+        if: success() && runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/tauri-default-stream-connections'
+        uses: actions/upload-artifact@v4
+        with:
+          name: owned-tauri-settings-pair
+          path: ${{ runner.temp }}/anilib-tauri-settings-pair/
+          if-no-files-found: error
