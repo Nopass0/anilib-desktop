@@ -3,6 +3,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {writeFileSync} from 'node:fs';
 import {selectors, sampleTitlebar, validateSample} from './titlebar-geometry.mjs';
+import {layoutSelectors,sampleSettingsLayout,validateLayout} from './settings-layout-geometry.mjs';
 
 const origins = new Set(['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost']);
 const sliderLabel = 'Соединения';
@@ -189,7 +190,7 @@ export function captureReady(value) {
     .every(key => value?.[key] === true);
 }
 
-async function probe(port, phase, geometryPath) {
+async function probe(port, phase, geometryPath, layoutPath) {
   const {before, after} = phaseValues(phase);
   const entry = await until(
     async () => readyTarget(await readTargets(port), port), Boolean, 'owned Tauri page',
@@ -293,6 +294,10 @@ async function probe(port, phase, geometryPath) {
       const sample = validateSample(await evalValue(call,
         `(${sampleTitlebar.toString()})(${JSON.stringify(selectors)})`));
       writeFileSync(geometryPath, JSON.stringify(sample), {flag:'wx'});
+      const layout=await evalValue(call,
+        `(${sampleSettingsLayout.toString()})(${JSON.stringify(layoutSelectors)})`);
+      validateLayout(layout);
+      writeFileSync(layoutPath,JSON.stringify(layout),{flag:'wx'});
     }
   });
   console.log(`ANILIB_CONNECTIONS_WEBVIEW_${phase.toUpperCase()}_${after}`);
@@ -301,7 +306,7 @@ async function probe(port, phase, geometryPath) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const phase = process.argv[3];
   const capture = phase === 'capture' || phase === 'capture-check';
-  assert.equal(process.argv.length, capture ? 5 : 4,
-    'usage: node probe.mjs PORT capture|capture-check SAMPLE_PATH or edit|reopen');
-  await probe(Number(process.argv[2]), phase, process.argv[4]);
+  assert.equal(process.argv.length, capture ? 6 : 4,
+    'usage: node probe.mjs PORT capture|capture-check TITLEBAR_SAMPLE SETTINGS_LAYOUT_SAMPLE or edit|reopen');
+  await probe(Number(process.argv[2]), phase, process.argv[4], process.argv[5]);
 }

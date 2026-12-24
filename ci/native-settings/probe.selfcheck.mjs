@@ -148,3 +148,62 @@ test('DOM sampler returns only numeric rectangles and refuses missing, duplicate
     for(const value of ['missing','duplicate','hidden']) {mode=value;assert.equal(sampleTitlebar(selectors),null);}
   } finally {delete globalThis.document;delete globalThis.window;delete globalThis.getComputedStyle;}
 });
+
+import {layoutSelectors,sampleSettingsLayout,validateLayout,layoutReceipt} from './settings-layout-geometry.mjs';
+function contentFixture() {
+  const box=(x,y,width,height)=>({x,y,width,height});
+  return {viewport:[976,704],devicePixelRatio:1,pageClip:box(60,40,900,664),bounds:{
+    rail:box(0,40,60,664),railSettings:box(10,650,40,40),page:box(60,40,916,664),
+    heading:box(68,58,840,30),sectionNav:box(68,105,840,68),
+    appearanceNav:box(74,111,80,26),accountNav:box(74,141,70,26),
+    appearancePanel:box(68,210,840,1600),appearanceHeading:box(85,227,806,26),
+    themeFilter:box(85,267,194,36),themeGrid:box(85,313,806,1200),
+    firstTile:box(85,313,150,122),firstPreview:box(85,313,150,86),
+    secondTile:box(245,313,150,122),secondPreview:box(245,313,150,86),
+  }};
+}
+test('Settings layout records genuine clipped panel/grid separately from full visible controls',()=>{
+  const a=contentFixture(),b=structuredClone(a);
+  b.bounds.themeFilter.x+=.0625;
+  const r=layoutReceipt(a,b,pngReceipt,sha,rev);
+  assert.equal(r.pngSha256,sha);
+  assert.deepEqual(r.before.bounds.appearancePanel,a.bounds.appearancePanel);
+  assert.equal(r.before.visible.appearancePanel.height,494);
+  assert.equal(r.before.visible.themeGrid.height,391);
+  assert.deepEqual(r.before.visible.themeFilter,a.bounds.themeFilter);
+  assert.equal(r.before.pageClip.width,900);
+  b.bounds.themeFilter.width+=1;
+  assert.throws(()=>layoutReceipt(a,b,pngReceipt,sha,rev),/geometry changed/);
+  assert.throws(()=>layoutReceipt(a,a,pngReceipt,'c'.repeat(64),rev),/hash mismatch/);
+  assert.throws(()=>layoutReceipt(a,a,pngReceipt,sha,'d'.repeat(40)),/revision mismatch/);
+  assert.throws(()=>layoutReceipt(a,a,{...pngReceipt,size:[1360,704]},sha,rev));
+});
+test('Settings layout rejects offscreen controls, invalid clips, nonfinite/missing data and wrong scale',()=>{
+  for(const change of [
+    s=>{delete s.bounds.firstPreview},s=>{s.bounds.extra={x:1,y:1,width:1,height:1}},
+    s=>{s.bounds.themeFilter.x=59},s=>{s.bounds.themeFilter.width=1000},
+    s=>{s.bounds.secondTile.y=650},s=>{s.bounds.themeGrid.y=710},
+    s=>{s.bounds.heading.width=NaN},s=>{s.bounds.heading.width='100'},
+    s=>{s.bounds.heading.secret='unexpected'},s=>{s.pageClip.width=917},
+    s=>{s.pageClip.height=0},s=>{s.viewport=[1360,704]},s=>{s.devicePixelRatio=2}
+  ]) {const s=contentFixture();change(s);assert.throws(()=>validateLayout(s));}
+});
+test('Settings DOM sampler requires unique visible nodes and top scroll; exports only numbers',()=>{
+  const sample=contentFixture();
+  let mode='ok';
+  globalThis.document={querySelectorAll:selector=>{
+    const key=Object.keys(layoutSelectors).find(k=>layoutSelectors[k]===selector);
+    const node={getBoundingClientRect:()=>({...sample.bounds[key],secret:'not exported'}),
+      scrollTop:mode==='scroll'?1:0,scrollLeft:0,clientLeft:0,clientTop:0,clientWidth:900,clientHeight:664};
+    return key==='themeFilter' && mode==='missing'?[]:key==='themeFilter' && mode==='duplicate'?[node,node]:[node];
+  }};
+  globalThis.window={innerWidth:976,innerHeight:704,devicePixelRatio:1};
+  globalThis.getComputedStyle=()=>({visibility:mode==='hidden'?'hidden':'visible'});
+  try {
+    const actual=sampleSettingsLayout(layoutSelectors);
+    assert.deepEqual(actual,sample);
+    assert.equal(JSON.stringify(actual).includes('not exported'),false);
+    validateLayout(actual);
+    for(const m of ['scroll','missing','duplicate','hidden']) {mode=m;assert.equal(sampleSettingsLayout(layoutSelectors),null);}
+  } finally {delete globalThis.document;delete globalThis.window;delete globalThis.getComputedStyle;}
+});

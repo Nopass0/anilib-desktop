@@ -152,17 +152,21 @@ function Run-Phase([string]$Phase, [string]$ConfigPath, [string]$ExpectedDirecto
     if ($Phase -eq 'capture') {
       $beforeGeometry = Join-Path $root 'titlebar-before.json'
       $afterGeometry = Join-Path $root 'titlebar-after.json'
-      & node $probe $portArg $Phase $beforeGeometry
+      $beforeLayout = Join-Path $root 'settings-layout-before.json'
+      $afterLayout = Join-Path $root 'settings-layout-after.json'
+      & node $probe $portArg $Phase $beforeGeometry $beforeLayout
     } else {
       & node $probe $portArg $Phase
     }
     if ($LASTEXITCODE -ne 0) { throw "Native Settings phase failed: $Phase" }
     if ($Phase -eq 'capture') {
       Save-PairClient $app $captureDir $revision
-      & node $probe $portArg 'capture-check' $afterGeometry
+      & node $probe $portArg 'capture-check' $afterGeometry $afterLayout
       if ($LASTEXITCODE -ne 0) { throw 'Post-capture owned Settings proof failed.' }
       & node (Join-Path $PSScriptRoot 'titlebar-geometry.mjs') $beforeGeometry $afterGeometry $captureDir $revision
       if ($LASTEXITCODE -ne 0) { throw 'Native titlebar geometry receipt failed.' }
+      & node (Join-Path $PSScriptRoot 'settings-layout-geometry.mjs') $beforeLayout $afterLayout $captureDir $revision
+      if ($LASTEXITCODE -ne 0) { throw 'Native Settings layout geometry receipt failed.' }
     }
     if ($Phase -eq 'edit') {
       # The frontend renders optimistically and debounces its backend write.
