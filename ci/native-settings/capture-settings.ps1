@@ -39,7 +39,20 @@ function Assert-PairWindowOwner([Diagnostics.Process]$App, [IntPtr]$Hwnd) {
         throw 'Expected an owned, visible, restored 96-DPI fixture window.'
     }
 }
-function Get-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sample) {
+# Classify only identity/ownership; never include a foreign window title or
+# content in diagnostic output. A same-process *owned* popup may settle,
+# but only a direct fixture-root hit is acceptable for actual capture.
+function Get-PairCoverageKind([IntPtr]$Hit, [IntPtr]$Root, [IntPtr]$RootOwner,
+    [uint32]$RootPid, [IntPtr]$Hwnd, [uint32]$AppPid) {
+    if ($Hit -eq [IntPtr]::Zero -or $Root -eq [IntPtr]::Zero -or $RootPid -eq 0) {
+        return 'no-root'
+    }
+    if ($Root -eq $Hwnd -and $RootPid -eq $AppPid) { return 'fixture-root' }
+    if ($RootPid -ne $AppPid) { return 'foreign-root' }
+    if ($RootOwner -eq $Hwnd) { return 'owned-popup' }
+    return 'same-process-other-root'
+}
+function Get-PairClientOnce([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sample) {
     Assert-PairWindowOwner $App $Hwnd
     $client = [AniLibSettingsPair+RECT]::new()
     $point = [AniLibSettingsPair+POINT]::new()
@@ -49,6 +62,7 @@ function Get-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sampl
     }
     $w = $client.Right - $client.Left
     $h = $client.Bottom - $client.Top
+    $occlusions = @()
     if ($Sample) {
         if ($w -ne 976 -or $h -ne 704 -or
             [AniLibSettingsPair]::GetForegroundWindow() -ne $Hwnd -or
@@ -63,13 +77,45 @@ function Get-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sampl
                 $p.X = $point.X + $x
                 $p.Y = $point.Y + $y
                 $hit = [AniLibSettingsPair]::WindowFromPoint($p)
-                if ($hit -eq [IntPtr]::Zero -or [AniLibSettingsPair]::GetAncestor($hit,2) -ne $Hwnd) {
-                    throw 'A sampled client point is covered by another window.'
+                $root = [IntPtr]::Zero
+                $rootOwner = [IntPtr]::Zero
+                [uint32]$rootPid = 0
+                if ($hit -ne [IntPtr]::Zero) {
+                    $root = [AniLibSettingsPair]::GetAncestor($hit,2)
+                    if ($root -ne [IntPtr]::Zero) {
+                        $rootOwner = [AniLibSettingsPair]::GetAncestor($root,3)
+                        [void][AniLibSettingsPair]::GetWindowThreadProcessId($root,[ref]$rootPid)
+                    }
+                }
+                $kind = Get-PairCoverageKind $hit $root $rootOwner $rootPid $Hwnd ([uint32]$App.Id)
+                if ($kind -cne 'fixture-root') {
+                    $occlusions += @{
+                        Kind=$kind
+                        Info=("client=({0},{1}) screen=({2},{3}) hit=0x{4:X} root=0x{5:X} rootOwner=0x{6:X} rootPid={7} expectedRoot=0x{8:X} expectedPid={9} kind={10}" -f
+                            $x,$y,$p.X,$p.Y,$hit.ToInt64(),$root.ToInt64(),$rootOwner.ToInt64(),$rootPid,$Hwnd.ToInt64(),$App.Id,$kind)
+                    }
                 }
             }
         }
     }
-    return @{ X=$point.X; Y=$point.Y; Width=$w; Height=$h; Dpi=[int][AniLibSettingsPair]::GetDpiForWindow($Hwnd) }
+    return @{ X=$point.X; Y=$point.Y; Width=$w; Height=$h; Dpi=[int][AniLibSettingsPair]::GetDpiForWindow($Hwnd); Occlusions=$occlusions }
+}
+function Get-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sample, [switch]$RetryOwnedPopup) {
+    if ($RetryOwnedPopup -and -not $Sample) { throw 'Coverage retry requires sampling.' }
+    for ($attempt=1; $attempt -le 4; $attempt++) {
+        $client = Get-PairClientOnce $App $Hwnd -Sample:$Sample
+        if ($client.Occlusions.Count -eq 0) { return $client }
+        $details = ($client.Occlusions | ForEach-Object { $_.Info }) -join '; '
+        $onlyOwned = @($client.Occlusions | Where-Object { $_.Kind -cne 'owned-popup' }).Count -eq 0
+        if (-not $RetryOwnedPopup -or -not $onlyOwned -or $attempt -eq 4) {
+            throw "A sampled client point is covered by another window (attempt $attempt): $details"
+        }
+        Write-Warning "Fixture owned-popup coverage (attempt $attempt of 4): $details"
+        # Wait only before copy. Re-evaluate every original ownership, DPI,
+        # foreground, geometry and nine-point condition on the next attempt.
+        Start-Sleep -Milliseconds 150
+    }
+    throw 'Unexpected coverage retry exhaustion.'
 }
 function Set-PairClientSize([Diagnostics.Process]$App) {
     $priorDpi = [AniLibSettingsPair]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -97,7 +143,7 @@ function Set-PairClientSize([Diagnostics.Process]$App) {
         }
         [void][AniLibSettingsPair]::SetForegroundWindow($hwnd)
         Start-Sleep -Milliseconds 400
-        $null = Get-PairClient $App $hwnd -Sample
+        $null = Get-PairClient $App $hwnd -Sample -RetryOwnedPopup
     } finally {
         [void][AniLibSettingsPair]::SetThreadDpiAwarenessContext($priorDpi)
     }
@@ -112,13 +158,13 @@ function Save-PairClient([Diagnostics.Process]$App, [string]$Directory, [string]
     try {
         $App.Refresh()
         $hwnd = $App.MainWindowHandle
-        $before = Get-PairClient $App $hwnd -Sample
+        $before = Get-PairClient $App $hwnd -Sample -RetryOwnedPopup
         # No click: move the real pointer outside the client if the primary
         # desktop has a free corner. Avoid recording pointer-hover variation.
         if ($before.X -gt 0 -or $before.Y -gt 0) {
             if (-not [AniLibSettingsPair]::SetCursorPos(0,0)) { throw 'Could not clear native pointer hover.' }
             Start-Sleep -Milliseconds 200
-            $before = Get-PairClient $App $hwnd -Sample
+            $before = Get-PairClient $App $hwnd -Sample -RetryOwnedPopup
         }
         $bmp = [Drawing.Bitmap]::new($before.Width,$before.Height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
         try {
