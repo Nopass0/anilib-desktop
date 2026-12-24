@@ -727,7 +727,7 @@ impl Render for WindowState {
             .font_family(crate::native_fonts::family(cx))
             .track_focus(&self.page_focus)
             .on_key_down(cx.listener(Self::keyboard))
-            .when(!fullscreen, |root| root.child(self.titlebar(window, cx)))
+            .when(!fullscreen, |root| root.children(std::iter::once(self.titlebar(window, cx))))
             .child(div().flex().flex_1().min_h_0()
                 .when(!fullscreen, |root| root.child(self.rail(cx)))
                 .child(page))

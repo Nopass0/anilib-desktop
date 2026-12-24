@@ -195,6 +195,15 @@ function Set-PairClientSize([Diagnostics.Process]$App, [IntPtr]$Hwnd) {
         [void][AniLibSettingsPair]::SetThreadDpiAwarenessContext($priorDpi)
     }
 }
+# Only the fixed numeric attestation from this newly launched owned process.
+function Read-PairTitlebarSample {
+    if (Select-String -LiteralPath $captionTrace -Pattern '^AniLib titlebar geometry invalid$' -Quiet) {
+        throw 'GPUI painted an incomplete or invalid titlebar measurement.'
+    }
+    $line = @(Select-String -LiteralPath $captionTrace -Pattern '^AniLib titlebar geometry: ' | Select-Object -Last 1)
+    if ($line.Count -ne 1) { throw 'No complete GPUI titlebar paint measurement.' }
+    return $line[0].Line.Substring('AniLib titlebar geometry: '.Length)
+}
 function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Directory, [string]$Revision) {
     if ($Revision -cnotmatch '^[0-9a-f]{40}$' -or $Revision -cne $env:GITHUB_SHA -or
         $env:ImageOS -cne 'win22' -or (Test-Path -LiteralPath $Directory)) {
@@ -212,6 +221,7 @@ function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Dire
             Start-Sleep -Milliseconds 200
             $before = Get-PairClient $App $hwnd -Sample -RetryOwnedPopup
         }
+        $titlebarBefore = Read-PairTitlebarSample
         $bmp = [Drawing.Bitmap]::new($before.Width,$before.Height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
         try {
             $graphics = [Drawing.Graphics]::FromImage($bmp)
@@ -219,6 +229,7 @@ function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Dire
                 $graphics.CopyFromScreen($before.X,$before.Y,0,0,$bmp.Size)
             } finally { $graphics.Dispose() }
             $after = Get-PairClient $App $hwnd -Sample
+            $titlebarAfter = Read-PairTitlebarSample
             foreach ($key in @('X','Y','Width','Height','Dpi','WorkLeft','WorkTop','WorkRight','WorkBottom')) {
                 if ($before[$key] -ne $after[$key]) { throw 'Fixture capture geometry changed.' }
             }
@@ -233,6 +244,15 @@ function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Dire
         }
         [IO.File]::WriteAllText((Join-Path $Directory 'settings-client.json'),
             ($record | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        # Pass numeric fixed JSON directly as base64 argv (no shell evaluation).
+        # The Python verifier links the original unmodified PNG receipt and
+        # exact captured bytes, and exclusively creates the extra artifact.
+        $python = (Get-Command python -CommandType Application).Source
+        $beforeArg = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($titlebarBefore))
+        $afterArg = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($titlebarAfter))
+        & $python -B (Join-Path $PSScriptRoot 'titlebar-geometry.py') $beforeArg $afterArg $Directory $Revision
+        if ($LASTEXITCODE -ne 0) { throw 'GPUI titlebar geometry verification failed.' }
+
     } finally {
         [void][AniLibSettingsPair]::SetThreadDpiAwarenessContext($priorDpi)
     }

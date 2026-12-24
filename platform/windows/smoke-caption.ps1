@@ -266,6 +266,7 @@ function Assert-SettingsPairProof {
     if (@(Select-String -LiteralPath $captionTrace -Pattern '^AniLib capture route: settings$').Count -ne 1 -or
         @(Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: loaded guest settings ready$').Count -ne 1 -or
         (Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: invalidated$' -Quiet) -or
+        (Select-String -LiteralPath $captionTrace -Pattern '^AniLib titlebar geometry invalid$' -Quiet) -or
         (Get-FileHash -LiteralPath $pairPreferences -Algorithm SHA256).Hash -ne $pairPrefsHash -or
         (Get-Item -LiteralPath $pairPreferences).LastWriteTimeUtc.Ticks -ne $pairPrefsStamp -or
         (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -ne $pairExeHash -or
@@ -388,6 +389,10 @@ try {
         $receipt = Get-Content -LiteralPath (Join-Path $CaptureClientDirectory 'settings-client.json') -Raw | ConvertFrom-Json
         if ($receipt.sha256 -cne (Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash.ToLowerInvariant() -or
             $receipt.revision -cne $revision) { throw 'Settings pair capture SHA or revision changed.' }
+        $geometry = Get-Content -LiteralPath (Join-Path $CaptureClientDirectory 'titlebar-geometry.json') -Raw | ConvertFrom-Json
+        if ($geometry.revision -cne $revision -or $geometry.pngSha256 -cne $receipt.sha256) {
+            throw 'Settings pair geometry SHA or revision changed.'
+        }
         Write-Output 'ANILIB_GPUI_SETTINGS_PAIR_CAPTURE_PASS'
         return
     }
