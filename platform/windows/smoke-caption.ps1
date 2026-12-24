@@ -1,8 +1,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$CaptureClientDirectory
+    [string]$CaptureClientDirectory,
+    [switch]$SettingsPair
 )
 $ErrorActionPreference = 'Stop'
+if ($SettingsPair -and -not $CaptureClientDirectory) { throw 'SettingsPair requires the isolated capture directory.' }
 
 if ($CaptureClientDirectory) {
     if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
@@ -23,12 +25,32 @@ if ($CaptureClientDirectory) {
         throw 'The optional capture requires the unlinked EXE built by this job.'
     }
     $configRoot = [IO.Path]::GetFullPath($env:LOCALAPPDATA)
+    $profilePrefix = if ($SettingsPair) { 'AniLibSettingsPairSmoke' } else { 'AniLibCaptionSmoke' }
     if (-not ([IO.Path]::GetDirectoryName($configRoot)).Equals($root, [StringComparison]::OrdinalIgnoreCase) -or
-        -not ([IO.Path]::GetFileName($configRoot)).StartsWith('AniLibCaptionSmoke', [StringComparison]::Ordinal)) {
+        -not ([IO.Path]::GetFileName($configRoot)).StartsWith($profilePrefix, [StringComparison]::Ordinal)) {
         throw 'The optional capture requires the disposable runner profile.'
     }
-    New-Item -ItemType Directory -Path $CaptureClientDirectory | Out-Null
-    Add-Type -AssemblyName System.Drawing
+    if ($SettingsPair) {
+        $revision = (& git -C $workspace rev-parse HEAD)
+        if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[0-9a-f]{40}$' -or
+            $revision -cne $env:GITHUB_SHA -or $env:ImageOS -cne 'win22') {
+            throw 'Unexpected exact Windows-2022 CI checkout.'
+        }
+        $pairPreferences = Join-Path $configRoot 'AniLibNative/preferences.json'
+        if (-not (Test-Path -LiteralPath $pairPreferences -PathType Leaf) -or
+            ((Get-Item -LiteralPath $configRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ((Get-Item -LiteralPath (Split-Path -Parent $pairPreferences)).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ((Get-Item -LiteralPath $pairPreferences).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Expected an ordinary owned fixture preference file.'
+        }
+        $pairPrefsHash = (Get-FileHash -LiteralPath $pairPreferences -Algorithm SHA256).Hash
+        $pairPrefsStamp = (Get-Item -LiteralPath $pairPreferences).LastWriteTimeUtc.Ticks
+        $pairExeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
+        . (Join-Path $PSScriptRoot 'capture-settings-pair.ps1')
+    } else {
+        New-Item -ItemType Directory -Path $CaptureClientDirectory | Out-Null
+        Add-Type -AssemblyName System.Drawing
+    }
 }
 
 # Drive the same pointer events a user would generate. Do not dispatch WM_CLOSE,
@@ -240,6 +262,18 @@ function Save-OwnedClient([ValidateSet("caption", "settings")][string]$Kind) {
     Write-Output "Verified owned native $Kind client capture"
 }
 
+function Assert-SettingsPairProof {
+    if (@(Select-String -LiteralPath $captionTrace -Pattern '^AniLib capture route: settings$').Count -ne 1 -or
+        @(Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: loaded guest settings ready$').Count -ne 1 -or
+        (Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: invalidated$' -Quiet) -or
+        (Get-FileHash -LiteralPath $pairPreferences -Algorithm SHA256).Hash -ne $pairPrefsHash -or
+        (Get-Item -LiteralPath $pairPreferences).LastWriteTimeUtc.Ticks -ne $pairPrefsStamp -or
+        (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -ne $pairExeHash -or
+        (Test-Path -LiteralPath (Join-Path $configRoot 'AniLibNative/auth.json'))) {
+        throw 'Owned guest Settings state, preferences or executable changed.'
+    }
+}
+
 function Open-OwnedSettings {
     if ([AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) {
         throw 'AniLib lost focus before the Settings click.'
@@ -268,7 +302,16 @@ function Open-OwnedSettings {
     } 'A real click did not open the native Settings route.'
     Move-Pointer ($point.X + [int][Math]::Round(56 * $scale)) ($point.Y - [int][Math]::Round(36 * $scale))
     Start-Sleep -Milliseconds 500
-    Save-OwnedClient 'settings'
+    if ($SettingsPair) {
+        Wait-Until {
+            Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: loaded guest settings ready$' -Quiet
+        } 'Actual loaded guest Settings render state was not attested.'
+        Assert-SettingsPairProof
+        Save-PairClient $process $hwnd $CaptureClientDirectory $revision
+        Assert-SettingsPairProof
+    } else {
+        Save-OwnedClient 'settings'
+    }
 }
 
 function Click-TitleButton([int]$Inset, [string]$Label) {
@@ -281,14 +324,17 @@ function Click-TitleButton([int]$Inset, [string]$Label) {
 $captionTrace = Join-Path ([System.IO.Path]::GetTempPath()) ("anilib-caption-" + [guid]::NewGuid() + ".log")
 $previousTraceFlag = $env:ANILIB_CAPTION_DIAGNOSTICS
 $previousCaptureFlag = $env:ANILIB_SETTINGS_CAPTURE_ROUTE
+$previousPairFlag = $env:ANILIB_SETTINGS_PAIR_CAPTURE
 $process = $null
 try {
     $env:ANILIB_CAPTION_DIAGNOSTICS = '1'
     $env:ANILIB_SETTINGS_CAPTURE_ROUTE = if ($CaptureClientDirectory) { '1' } else { $null }
+    $env:ANILIB_SETTINGS_PAIR_CAPTURE = if ($SettingsPair) { '1' } else { $null }
     $process = Start-Process -FilePath (Resolve-Path $Executable).Path -RedirectStandardError $captionTrace -PassThru
 } finally {
     $env:ANILIB_CAPTION_DIAGNOSTICS = $previousTraceFlag
     $env:ANILIB_SETTINGS_CAPTURE_ROUTE = $previousCaptureFlag
+    $env:ANILIB_SETTINGS_PAIR_CAPTURE = $previousPairFlag
     if ($null -eq $process -and (Test-Path -LiteralPath $captionTrace)) {
         Remove-Item -LiteralPath $captionTrace -Force
     }
@@ -325,6 +371,26 @@ try {
     Write-Output ("Confirmed GPUI HWND=0x{0:x} (MainWindowHandle=0x{1:x})" -f $hwnd.ToInt64(), $process.MainWindowHandle.ToInt64())
     Raise-SmokeWindow
     Start-Sleep -Milliseconds 800
+
+    if ($SettingsPair) {
+        if ($priorDpi -eq [IntPtr]::Zero) { throw 'Per-monitor DPI context unavailable.' }
+        Set-PairClientSize $process $hwnd
+        $client = [AniLibCaptionSmoke+RECT]::new()
+        if (-not [AniLibCaptionSmoke]::GetClientRect($hwnd,[ref]$client)) { throw 'Could not measure fixture search target.' }
+        Activate-FromSearch (Get-TitlePoint ([int]($client.Right / 2)))
+        Open-OwnedSettings
+        # Existing real Close control, not a bypass of the GPUI caption.
+        Click-TitleButton 22 'Close'
+        Wait-Until { $process.Refresh(); $process.HasExited } 'Settings fixture did not close cleanly.'
+        if ($process.ExitCode -ne 0) { throw 'Settings fixture exited nonzero.' }
+        Assert-SettingsPairProof
+        $png = Join-Path $CaptureClientDirectory 'settings-client.png'
+        $receipt = Get-Content -LiteralPath (Join-Path $CaptureClientDirectory 'settings-client.json') -Raw | ConvertFrom-Json
+        if ($receipt.sha256 -cne (Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash.ToLowerInvariant() -or
+            $receipt.revision -cne $revision) { throw 'Settings pair capture SHA or revision changed.' }
+        Write-Output 'ANILIB_GPUI_SETTINGS_PAIR_CAPTURE_PASS'
+        return
+    }
 
     $before = Get-WindowRect
     $brand = Get-TitlePoint 34

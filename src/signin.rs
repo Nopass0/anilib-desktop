@@ -46,6 +46,11 @@ pub(crate) struct SignIn {
 }
 
 impl SignIn {
+    #[cfg(all(windows, debug_assertions))]
+    pub(crate) fn capture_is_guest(&self) -> bool {
+        matches!(self.phase, Phase::SignedOut)
+    }
+
     pub(crate) fn api(&self) -> Option<&AnimeApi> {
         match &self.phase {
             Phase::SignedIn { _api, .. } => Some(_api),

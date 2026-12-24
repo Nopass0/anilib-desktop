@@ -118,6 +118,8 @@ pub(crate) struct WindowState {
     quick_themes: bool,
     preferences: Preferences,
     theme_write_failed: bool,
+    #[cfg(all(windows, debug_assertions))]
+    settings_pair_attestation: Option<bool>,
     settings_scroll: gpui::ScrollHandle,
     page_scroll: gpui::ScrollHandle,
     wheel_target: Option<f32>,
@@ -147,6 +149,50 @@ pub(crate) struct WindowState {
     media: watch_page::Media,
     #[cfg(windows)]
     movie: Option<watch_page::Movie>,
+}
+
+#[cfg(any(test, all(windows, debug_assertions)))]
+#[derive(Clone, Copy)]
+struct SettingsPairState<'a> {
+    theme: &'a str,
+    reduced: bool,
+    connections: u8,
+    cache: u32,
+    seek: u32,
+    guest: bool,
+    top: bool,
+    route: bool,
+    clean_ui: bool,
+}
+
+#[cfg(any(test, all(windows, debug_assertions)))]
+impl SettingsPairState<'_> {
+    fn matches(self) -> bool {
+        self.theme == "warm" && self.reduced && self.connections == 3
+            && self.cache == 17 && self.seek == 13 && self.guest && self.top
+            && self.route && self.clean_ui
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_pair_requires_actual_loaded_render_state() {
+    let ready = SettingsPairState { theme: "warm", reduced: true, connections: 3,
+        cache: 17, seek: 13, guest: true, top: true, route: true, clean_ui: true };
+    assert!(ready.matches());
+    for wrong in [
+        SettingsPairState { theme: "aurora", ..ready },
+        SettingsPairState { reduced: false, ..ready },
+        SettingsPairState { connections: 8, ..ready },
+        SettingsPairState { cache: 10, ..ready },
+        SettingsPairState { seek: 10, ..ready },
+        SettingsPairState { guest: false, ..ready },
+        SettingsPairState { top: false, ..ready },
+        SettingsPairState { route: false, ..ready },
+        SettingsPairState { clean_ui: false, ..ready },
+    ] {
+        assert!(!wrong.matches());
+    }
 }
 
 /// Fit the Tauri-sized default to a small display before the platform centers it.
@@ -220,6 +266,8 @@ pub(crate) fn open(
                     quick_themes: false,
                     preferences,
                     theme_write_failed: false,
+                    #[cfg(all(windows, debug_assertions))]
+                    settings_pair_attestation: None,
                     settings_scroll: gpui::ScrollHandle::new(),
                     page_scroll: gpui::ScrollHandle::new(),
                     wheel_target: None,
@@ -262,6 +310,42 @@ pub(crate) fn open(
 }
 
 impl WindowState {
+    // Debug Windows fixture receives fixed assertions only, never account
+    // names, URLs, credentials or arbitrary preferences. Observe actual
+    // loaded state at Settings render; do not alter it or request redraws.
+    #[cfg(all(windows, debug_assertions))]
+    fn trace_settings_pair(&mut self, cx: &Context<Self>) {
+        if std::env::var_os("ANILIB_SETTINGS_PAIR_CAPTURE").as_deref()
+            != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+        let offset = self.settings_scroll.offset();
+        let ready = SettingsPairState {
+            theme: self.theme.id,
+            reduced: self.reduce_motion,
+            connections: self.playback.stream_connections,
+            cache: self.playback.video_cache_gb,
+            seek: self.playback.seek_step,
+            guest: self.account.read(cx).capture_is_guest(),
+            top: f32::from(offset.x) == 0.0 && f32::from(offset.y) == 0.0,
+            route: matches!(self.history.current(), Route::Static(Section::Settings))
+                && matches!(self.content, Content::Static),
+            clean_ui: !self.quick_themes && self.title_menu.is_none()
+                && self.theme_search.is_empty() && !self.theme_write_failed,
+        }.matches();
+        match (self.settings_pair_attestation, ready) {
+            (None, true) => {
+                self.settings_pair_attestation = Some(true);
+                eprintln!("AniLib settings pair: loaded guest settings ready");
+            }
+            (Some(true), false) => {
+                self.settings_pair_attestation = Some(false);
+                eprintln!("AniLib settings pair: invalidated");
+            }
+            _ => {}
+        }
+    }
+
     fn palette(&self) -> Palette {
         self.theme.palette()
     }
@@ -629,6 +713,8 @@ impl Render for WindowState {
         let p = self.palette();
         let fullscreen = window.is_fullscreen() && matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. });
         let page = self.page(window, cx);
+        #[cfg(all(windows, debug_assertions))]
+        self.trace_settings_pair(cx);
         let page = if !self.reduce_motion && window.is_window_active() && !matches!(self.content, Content::Loading) {
             page.with_animation(("page-arrival", self.generation as usize),
                 Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_in_out),
