@@ -1,10 +1,12 @@
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [string]$CaptureClientDirectory,
-    [switch]$SettingsPair
+    [switch]$SettingsPair,
+    [switch]$RandomTheme
 )
 $ErrorActionPreference = 'Stop'
 if ($SettingsPair -and -not $CaptureClientDirectory) { throw 'SettingsPair requires the isolated capture directory.' }
+if ($RandomTheme -and ($SettingsPair -or -not $CaptureClientDirectory)) { throw 'RandomTheme requires the separate owned non-pair fixture.' }
 
 if ($CaptureClientDirectory) {
     if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
@@ -82,6 +84,7 @@ public static class AniLibCaptionSmoke {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
@@ -316,6 +319,57 @@ function Open-OwnedSettings {
     }
 }
 
+# Run only after the ordinary pair-independent Settings screenshot. Never
+# change the warm reference fixture used for cross-client pixel comparison.
+function Test-RandomThemeShortcut {
+    $preferences = Join-Path $configRoot 'AniLibNative/preferences.json'
+    if (-not (Test-Path -LiteralPath $preferences -PathType Leaf) -or
+        ((Get-Item -LiteralPath $preferences).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Missing ordinary owned preference file.'
+    }
+    $registry = Get-Content -LiteralPath (Join-Path $workspace 'src/ui/theme_presets.rs') -Raw
+    $ids = @([regex]::Matches($registry, 'theme!\("([a-z0-9_]+)"') | ForEach-Object { $_.Groups[1].Value })
+    if ($ids.Count -ne 40 -or @($ids | Sort-Object -Unique).Count -ne 40) {
+        throw 'Unexpected theme registry.'
+    }
+    $before = Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json
+    if ($before.theme -cne 'aurora') { throw 'Expected the independent initial theme.' }
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    if (-not [AniLibCaptionSmoke]::GetClientRect($hwnd,[ref]$client)) { throw 'Missing client width.' }
+    $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
+    Activate-FromSearch (Get-TitlePoint ([int]($client.Right / $scale / 2)))
+    if ([AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) { throw 'Lost owned window.' }
+    [AniLibCaptionSmoke]::keybd_event(0x11,0,0,[UIntPtr]::Zero) # Control
+    [AniLibCaptionSmoke]::keybd_event(0x10,0,0,[UIntPtr]::Zero) # Shift
+    try {
+        [AniLibCaptionSmoke]::keybd_event(0x54,0,0,[UIntPtr]::Zero)
+        Wait-Until {
+            try {
+                $observed = Get-Content -LiteralPath $preferences -Raw -ErrorAction Stop | ConvertFrom-Json
+                $observed.theme -cne $before.theme -and $ids -ccontains $observed.theme
+            } catch { $false }
+        } 'Real Ctrl+Shift+T did not persist a different registered theme.'
+        $first = Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json
+        $firstHash = (Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash
+        # Send an additional key-down while T is still down: no write or
+        # second random theme may be produced by a held repetition.
+        [AniLibCaptionSmoke]::keybd_event(0x54,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 800
+        if ((Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash -cne $firstHash) {
+            throw 'Held random-theme keyboard chord changed preferences.'
+        }
+    } finally {
+        [AniLibCaptionSmoke]::keybd_event(0x54,0,2,[UIntPtr]::Zero)
+        [AniLibCaptionSmoke]::keybd_event(0x10,0,2,[UIntPtr]::Zero)
+        [AniLibCaptionSmoke]::keybd_event(0x11,0,2,[UIntPtr]::Zero)
+    }
+    if ($first.version -ne 1 -or $first.reduce_motion -ne $before.reduce_motion -or
+        [AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) {
+        throw 'Theme changed unrelated appearance state or lost focus.'
+    }
+    Write-Output 'ANILIB_GPUI_RANDOM_THEME_SHORTCUT_PASS'
+}
+
 function Click-TitleButton([int]$Inset, [string]$Label) {
     Move-ToTarget (Get-TitlePoint $Inset -FromRight) $Label
     [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -451,6 +505,7 @@ try {
     Write-Output 'Caption minimize changed native window state'
 
     if ($CaptureClientDirectory) { Open-OwnedSettings }
+    if ($RandomTheme) { Test-RandomThemeShortcut }
     Click-TitleButton 22 'Close'
     Wait-Until { $process.Refresh(); $process.HasExited } 'Close button did not exit AniLib'
     if ($process.ExitCode -ne 0) { throw "AniLib exited with code $($process.ExitCode)" }

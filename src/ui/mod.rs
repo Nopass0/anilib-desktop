@@ -373,6 +373,10 @@ impl WindowState {
         self.apply_appearance(cx);
     }
 
+    fn select_random_theme(&mut self, cx: &mut Context<Self>) {
+        self.select_theme(themes::random_other(self.theme.id), cx);
+    }
+
     fn toggle_reduce_motion(&mut self, cx: &mut Context<Self>) {
         self.reduce_motion = !self.reduce_motion;
         self.apply_appearance(cx);
@@ -701,6 +705,16 @@ impl WindowState {
             if key.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
             cx.stop_propagation();
             return;
+        }
+        match themes::random_theme_key(&key.key, key.modifiers.control, key.modifiers.shift,
+            key.modifiers.alt, key.modifiers.platform, event.is_held) {
+            themes::RandomThemeKey::Select => {
+                self.select_random_theme(cx);
+                cx.stop_propagation();
+                return;
+            }
+            themes::RandomThemeKey::Consume => { cx.stop_propagation(); return; }
+            themes::RandomThemeKey::Ignore => {}
         }
         if self.history.current().active() == Some(Section::Account) { return; }
         if key.key == "f1" {

@@ -29,6 +29,9 @@ jobs:
       - name: Test native settings keys
         run: |
           cargo test --locked --bin anilib-native ui::tuning_steps::
+      - name: Test random theme registry and keyboard chord
+        run: |
+          cargo test --locked --bin anilib-native ui::themes::tests::
       - name: Test independent Settings pair predicates
         run: cargo test --locked --bin anilib-native settings_pair
       - name: Test native toolbar flex contract
@@ -132,7 +135,7 @@ jobs:
           '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
           if ($env:ANILIB_CAPTURE_OWNED_CLIENT -eq 'true') {
             $capture = Join-Path $env:RUNNER_TEMP 'AniLibCaptionClient'
-            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe -CaptureClientDirectory $capture
+            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe -CaptureClientDirectory $capture -RandomTheme
           } else {
             ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
           }

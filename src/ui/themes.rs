@@ -74,6 +74,37 @@ pub(super) fn by_id(id: &str) -> Option<&'static Theme> {
     THEMES.iter().find(|theme| theme.id == id)
 }
 
+
+/// Outcome of the global random-theme key chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RandomThemeKey { Ignore, Select, Consume }
+
+/// Only the exact Ctrl+Shift+T chord is ours. Held repetitions are consumed
+/// without changing theme or writing preferences again.
+pub(super) fn random_theme_key(
+    key: &str, control: bool, shift: bool, alt: bool, platform: bool, held: bool,
+) -> RandomThemeKey {
+    if !key.eq_ignore_ascii_case("t") || !control || !shift || alt || platform {
+        RandomThemeKey::Ignore
+    } else if held {
+        RandomThemeKey::Consume
+    } else {
+        RandomThemeKey::Select
+    }
+}
+
+// Choose uniformly from the other registered presets, matching randomThemeId in Tauri.
+fn other_theme_at(current: &str, index: usize) -> Option<&'static Theme> {
+    all().iter().filter(|theme| theme.id != current).nth(index)
+}
+
+pub(super) fn random_other(current: &str) -> &'static Theme {
+    use rand::Rng as _;
+    let count = all().iter().filter(|theme| theme.id != current).count();
+    if count == 0 { return default(); }
+    other_theme_at(current, rand::thread_rng().gen_range(0..count)).unwrap_or_else(default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +119,34 @@ mod tests {
         assert_eq!(by_id("oled").unwrap().bg, 0);
         assert_eq!(by_id("tokyo_rain").unwrap().motion, MotionKind::Rain);
         assert!(by_id("not-a-theme").is_none());
+    }
+
+    #[test]
+    fn only_exact_random_theme_chord_is_consumed_and_never_repeats() {
+        for key in ["t", "T", "k", "tab", "enter", " "] {
+            for mask in 0..16 {
+                for held in [false, true] {
+                    let actual = random_theme_key(key, mask & 1 != 0, mask & 2 != 0,
+                        mask & 4 != 0, mask & 8 != 0, held);
+                    let expected = if matches!(key, "t" | "T") && mask == 3 {
+                        if held { RandomThemeKey::Consume } else { RandomThemeKey::Select }
+                    } else { RandomThemeKey::Ignore };
+                    assert_eq!(actual, expected, "{key:?}, modifiers={mask}, held={held}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_theme_pool_matches_tauri_and_excludes_current() {
+        for current in all().iter().map(|t| t.id).chain(["unknown-custom-theme"]) {
+            let expected: Vec<_> = all().iter().filter(|t| t.id != current).map(|t| t.id).collect();
+            for (index, expected_id) in expected.iter().enumerate() {
+                assert_eq!(other_theme_at(current, index).unwrap().id, *expected_id);
+            }
+            assert!(other_theme_at(current, expected.len()).is_none());
+            assert!(expected.contains(&random_other(current).id));
+        }
     }
 
     #[test]
