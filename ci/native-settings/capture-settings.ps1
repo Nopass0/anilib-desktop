@@ -17,6 +17,8 @@ public static class AniLibSettingsPair {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+    public static extern bool GetSystemParameters(uint action, uint param, out RECT rect, uint flags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
@@ -52,6 +54,40 @@ function Get-PairCoverageKind([IntPtr]$Hit, [IntPtr]$Root, [IntPtr]$RootOwner,
     if ($RootOwner -eq $Hwnd) { return 'owned-popup' }
     return 'same-process-other-root'
 }
+# SPI_GETWORKAREA (read-only) returns physical pixels for the primary monitor.
+# The original 96-DPI and primary-screen checks remain mandatory.
+function Get-PairWorkArea() {
+    $rect = [AniLibSettingsPair+RECT]::new()
+    $screenW = [AniLibSettingsPair]::GetSystemMetrics(0)
+    $screenH = [AniLibSettingsPair]::GetSystemMetrics(1)
+    if (-not [AniLibSettingsPair]::GetSystemParameters(0x0030,0,[ref]$rect,0)) {
+        throw 'Could not read the primary desktop work area.'
+    }
+    if ($rect.Left -lt 0 -or $rect.Top -lt 0 -or
+        $rect.Right -gt $screenW -or $rect.Bottom -gt $screenH -or
+        $rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) {
+        throw 'Invalid primary desktop work area.'
+    }
+    return @{ Left=[int]$rect.Left; Top=[int]$rect.Top; Right=[int]$rect.Right; Bottom=[int]$rect.Bottom }
+}
+function Test-PairRectWithinWorkArea([hashtable]$Work, [int]$X, [int]$Y, [int]$Width, [int]$Height) {
+    return ($Width -gt 0 -and $Height -gt 0 -and
+        $X -ge $Work.Left -and $Y -ge $Work.Top -and
+        ([long]$X + $Width) -le $Work.Right -and ([long]$Y + $Height) -le $Work.Bottom)
+}
+function Get-PairCenteredOuter([hashtable]$Work, [int]$Width, [int]$Height) {
+    $workW = $Work.Right - $Work.Left
+    $workH = $Work.Bottom - $Work.Top
+    if ($Width -lt 976 -or $Height -lt 704 -or $Width -gt $workW -or $Height -gt $workH) {
+        throw 'Primary desktop work area cannot fit the exact expected client and its outer frame.'
+    }
+    $x = $Work.Left + [int][Math]::Floor(($workW-$Width)/2)
+    $y = $Work.Top + [int][Math]::Floor(($workH-$Height)/2)
+    if (-not (Test-PairRectWithinWorkArea $Work $x $y $Width $Height)) {
+        throw 'Computed outer fixture rectangle exceeds the work area.'
+    }
+    return @{ X=$x; Y=$y }
+}
 function Get-PairClientOnce([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sample) {
     Assert-PairWindowOwner $App $Hwnd
     $client = [AniLibSettingsPair+RECT]::new()
@@ -63,6 +99,7 @@ function Get-PairClientOnce([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$S
     $w = $client.Right - $client.Left
     $h = $client.Bottom - $client.Top
     $occlusions = @()
+    $work = @{ Left=$null; Top=$null; Right=$null; Bottom=$null }
     if ($Sample) {
         if ($w -ne 976 -or $h -ne 704 -or
             [AniLibSettingsPair]::GetForegroundWindow() -ne $Hwnd -or
@@ -70,6 +107,11 @@ function Get-PairClientOnce([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$S
             $point.X + $w -gt [AniLibSettingsPair]::GetSystemMetrics(0) -or
             $point.Y + $h -gt [AniLibSettingsPair]::GetSystemMetrics(1)) {
             throw 'Fixture client is not the expected foreground 976x704 primary-screen rectangle.'
+        }
+        $work = Get-PairWorkArea
+        if (-not (Test-PairRectWithinWorkArea $work $point.X $point.Y $w $h)) {
+            throw ("Fixture client ({0},{1},{2},{3}) exceeds primary work area ({4},{5},{6},{7})." -f
+                $point.X,$point.Y,$w,$h,$work.Left,$work.Top,$work.Right,$work.Bottom)
         }
         foreach ($y in @(1, [int]($h/2), ($h-2))) {
             foreach ($x in @(1, [int]($w/2), ($w-2))) {
@@ -98,7 +140,8 @@ function Get-PairClientOnce([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$S
             }
         }
     }
-    return @{ X=$point.X; Y=$point.Y; Width=$w; Height=$h; Dpi=[int][AniLibSettingsPair]::GetDpiForWindow($Hwnd); Occlusions=$occlusions }
+    return @{ X=$point.X; Y=$point.Y; Width=$w; Height=$h; Dpi=[int][AniLibSettingsPair]::GetDpiForWindow($Hwnd)
+        WorkLeft=$work.Left; WorkTop=$work.Top; WorkRight=$work.Right; WorkBottom=$work.Bottom; Occlusions=$occlusions }
 }
 function Get-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [switch]$Sample, [switch]$RetryOwnedPopup) {
     if ($RetryOwnedPopup -and -not $Sample) { throw 'Coverage retry requires sampling.' }
@@ -130,15 +173,12 @@ function Set-PairClientSize([Diagnostics.Process]$App) {
         }
         $w = 976 + ($outer.Right - $outer.Left - $c.Width)
         $h = 704 + ($outer.Bottom - $outer.Top - $c.Height)
-        $screenW = [AniLibSettingsPair]::GetSystemMetrics(0)
-        $screenH = [AniLibSettingsPair]::GetSystemMetrics(1)
-        if ($w -lt 976 -or $h -lt 704 -or $w -gt $screenW -or $h -gt $screenH) {
-            throw 'Primary desktop cannot fit the exact expected client.'
-        }
-        $x = [int][Math]::Floor(($screenW-$w)/2)
-        $y = [int][Math]::Floor(($screenH-$h)/2)
+        $work = Get-PairWorkArea
+        $position = Get-PairCenteredOuter $work $w $h
+        Write-Host ("Fixture primary work area ({0},{1},{2},{3}); owned outer ({4},{5},{6},{7})" -f
+            $work.Left,$work.Top,$work.Right,$work.Bottom,$position.X,$position.Y,$w,$h)
         Assert-PairWindowOwner $App $hwnd
-        if (-not [AniLibSettingsPair]::SetWindowPos($hwnd,[IntPtr]::Zero,$x,$y,$w,$h,0x44)) {
+        if (-not [AniLibSettingsPair]::SetWindowPos($hwnd,[IntPtr]::Zero,$position.X,$position.Y,$w,$h,0x44)) {
             throw 'Could not resize the owned fixture window.'
         }
         [void][AniLibSettingsPair]::SetForegroundWindow($hwnd)
@@ -173,7 +213,7 @@ function Save-PairClient([Diagnostics.Process]$App, [string]$Directory, [string]
                 $graphics.CopyFromScreen($before.X,$before.Y,0,0,$bmp.Size)
             } finally { $graphics.Dispose() }
             $after = Get-PairClient $App $hwnd -Sample
-            foreach ($key in @('X','Y','Width','Height','Dpi')) {
+            foreach ($key in @('X','Y','Width','Height','Dpi','WorkLeft','WorkTop','WorkRight','WorkBottom')) {
                 if ($before[$key] -ne $after[$key]) { throw 'Fixture capture geometry changed.' }
             }
             $null = New-Item -ItemType Directory -Path $Directory
