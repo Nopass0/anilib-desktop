@@ -36,6 +36,8 @@ jobs:
           cargo test --locked --bin anilib-native ui::chrome::tests::
       - name: Test titlebar geometry receipt guard
         run: python -B platform/windows/titlebar-geometry.py --self-test
+      - name: Test Settings layout geometry receipt guard
+        run: python -B platform/windows/settings-layout-geometry.py --self-test
       - name: Test playback preference trace verifier
         run: python -m unittest discover -s tools -p test_verify_playback_preference_trace.py
       - name: Test native screenshot comparison guard
@@ -225,6 +227,7 @@ jobs:
             ${{ runner.temp }}/AniLibSettingsPairClient/settings-client.png
             ${{ runner.temp }}/AniLibSettingsPairClient/settings-client.json
             ${{ runner.temp }}/AniLibSettingsPairClient/titlebar-geometry.json
+            ${{ runner.temp }}/AniLibSettingsPairClient/settings-layout-geometry.json
           if-no-files-found: error
       - name: Test the avatar screenshot gate
         if: runner.os == 'Linux'

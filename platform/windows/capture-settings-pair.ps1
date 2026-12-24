@@ -204,6 +204,14 @@ function Read-PairTitlebarSample {
     if ($line.Count -ne 1) { throw 'No complete GPUI titlebar paint measurement.' }
     return $line[0].Line.Substring('AniLib titlebar geometry: '.Length)
 }
+function Read-PairSettingsLayoutSample {
+    if (Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings layout geometry invalid$' -Quiet) {
+        throw 'GPUI painted an incomplete or invalid Settings layout measurement.'
+    }
+    $line = @(Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings layout geometry: ' | Select-Object -Last 1)
+    if ($line.Count -ne 1) { throw 'No complete GPUI Settings layout paint measurement.' }
+    return $line[0].Line.Substring('AniLib settings layout geometry: '.Length)
+}
 function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Directory, [string]$Revision) {
     if ($Revision -cnotmatch '^[0-9a-f]{40}$' -or $Revision -cne $env:GITHUB_SHA -or
         $env:ImageOS -cne 'win22' -or (Test-Path -LiteralPath $Directory)) {
@@ -222,6 +230,7 @@ function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Dire
             $before = Get-PairClient $App $hwnd -Sample -RetryOwnedPopup
         }
         $titlebarBefore = Read-PairTitlebarSample
+        $layoutBefore = Read-PairSettingsLayoutSample
         $bmp = [Drawing.Bitmap]::new($before.Width,$before.Height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
         try {
             $graphics = [Drawing.Graphics]::FromImage($bmp)
@@ -230,6 +239,7 @@ function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Dire
             } finally { $graphics.Dispose() }
             $after = Get-PairClient $App $hwnd -Sample
             $titlebarAfter = Read-PairTitlebarSample
+            $layoutAfter = Read-PairSettingsLayoutSample
             foreach ($key in @('X','Y','Width','Height','Dpi','WorkLeft','WorkTop','WorkRight','WorkBottom')) {
                 if ($before[$key] -ne $after[$key]) { throw 'Fixture capture geometry changed.' }
             }
@@ -252,6 +262,10 @@ function Save-PairClient([Diagnostics.Process]$App, [IntPtr]$Hwnd, [string]$Dire
         $afterArg = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($titlebarAfter))
         & $python -B (Join-Path $PSScriptRoot 'titlebar-geometry.py') $beforeArg $afterArg $Directory $Revision
         if ($LASTEXITCODE -ne 0) { throw 'GPUI titlebar geometry verification failed.' }
+        $beforeArg = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($layoutBefore))
+        $afterArg = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($layoutAfter))
+        & $python -B (Join-Path $PSScriptRoot 'settings-layout-geometry.py') $beforeArg $afterArg $Directory $Revision
+        if ($LASTEXITCODE -ne 0) { throw 'GPUI Settings layout geometry verification failed.' }
 
     } finally {
         [void][AniLibSettingsPair]::SetThreadDpiAwarenessContext($priorDpi)

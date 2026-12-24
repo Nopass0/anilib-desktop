@@ -267,6 +267,7 @@ function Assert-SettingsPairProof {
         @(Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: loaded guest settings ready$').Count -ne 1 -or
         (Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings pair: invalidated$' -Quiet) -or
         (Select-String -LiteralPath $captionTrace -Pattern '^AniLib titlebar geometry invalid$' -Quiet) -or
+        (Select-String -LiteralPath $captionTrace -Pattern '^AniLib settings layout geometry invalid$' -Quiet) -or
         (Get-FileHash -LiteralPath $pairPreferences -Algorithm SHA256).Hash -ne $pairPrefsHash -or
         (Get-Item -LiteralPath $pairPreferences).LastWriteTimeUtc.Ticks -ne $pairPrefsStamp -or
         (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -ne $pairExeHash -or
@@ -392,6 +393,10 @@ try {
         $geometry = Get-Content -LiteralPath (Join-Path $CaptureClientDirectory 'titlebar-geometry.json') -Raw | ConvertFrom-Json
         if ($geometry.revision -cne $revision -or $geometry.pngSha256 -cne $receipt.sha256) {
             throw 'Settings pair geometry SHA or revision changed.'
+        }
+        $layout = Get-Content -LiteralPath (Join-Path $CaptureClientDirectory 'settings-layout-geometry.json') -Raw | ConvertFrom-Json
+        if ($layout.revision -cne $revision -or $layout.pngSha256 -cne $receipt.sha256) {
+            throw 'Settings pair content layout SHA or revision changed.'
         }
         Write-Output 'ANILIB_GPUI_SETTINGS_PAIR_CAPTURE_PASS'
         return

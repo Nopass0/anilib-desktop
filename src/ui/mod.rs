@@ -1,5 +1,22 @@
 //! Native shell, page data loading and focused keyboard dispatch.
 
+// Preserve the original element/layout/hitbox. In a debug fixture the
+// existing Element wrapper forwards every phase and records paint bounds;
+// outside that fixture conversion is the ordinary original into_any().
+#[cfg(all(windows, debug_assertions))]
+mod settings_layout_geometry;
+#[cfg(not(all(windows, debug_assertions)))]
+mod settings_layout_geometry { pub(super) type Session = (); }
+
+macro_rules! layout_measured {
+    ($session:expr, $key:expr, $element:expr) => {{
+        #[cfg(all(windows, debug_assertions))]
+        { settings_layout_geometry::measure($session, $key, $element) }
+        #[cfg(not(all(windows, debug_assertions)))]
+        { $element }
+    }};
+}
+
 mod ambient;
 mod chrome;
 mod catalog_filters;
@@ -712,15 +729,20 @@ impl Render for WindowState {
         self.ease_page_scroll(window);
         let p = self.palette();
         let fullscreen = window.is_fullscreen() && matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. });
-        let page = self.page(window, cx);
         #[cfg(all(windows, debug_assertions))]
         self.trace_settings_pair(cx);
+        #[cfg(all(windows, debug_assertions))]
+        let layout = settings_layout_geometry::begin(
+            self.settings_pair_attestation == Some(true), &self.settings_scroll);
+        #[cfg(not(all(windows, debug_assertions)))]
+        let layout = ();
+        let page = self.page(window, cx, &layout);
         let page = if !self.reduce_motion && window.is_window_active() && !matches!(self.content, Content::Loading) {
             page.with_animation(("page-arrival", self.generation as usize),
                 Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_in_out),
                 |view, progress| view.opacity(0.86 + 0.14 * progress)).into_any_element()
         } else {
-            page.into_any_element()
+            layout_measured!(&layout, Some("page"), page).into_any_element()
         };
         div().relative().size_full().flex().flex_col()
             .text_color(rgb(p.text)).text_size(px(14.0))
@@ -728,9 +750,11 @@ impl Render for WindowState {
             .track_focus(&self.page_focus)
             .on_key_down(cx.listener(Self::keyboard))
             .when(!fullscreen, |root| root.children(std::iter::once(self.titlebar(window, cx))))
-            .child(div().flex().flex_1().min_h_0()
-                .when(!fullscreen, |root| root.child(self.rail(cx)))
-                .child(page))
+            .children(std::iter::once(layout_measured!(&layout, Some("complete"),
+                div().flex().flex_1().min_h_0()
+                    .when(!fullscreen, |root| root.children(std::iter::once(
+                        layout_measured!(&layout, Some("rail"), self.rail(cx, &layout)))))
+                    .child(page))))
             .when(self.quick_themes, |root| root.child(self.quick_theme_picker(window, cx)))
             .when_some(self.title_menu_overlay(window, cx), |d, menu| d.child(menu))
     }

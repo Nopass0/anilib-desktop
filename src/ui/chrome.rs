@@ -7,7 +7,7 @@ use gpui::{
 use rand::seq::SliceRandom;
 
 use super::{
-    Content, LOGO_PATH, Palette, SettingsTab, WindowState,
+    Content, LOGO_PATH, Palette, SettingsTab, WindowState, settings_layout_geometry,
     routing::{Route, Section},
 };
 
@@ -259,12 +259,13 @@ impl WindowState {
             }))
     }
 
-    pub(super) fn rail(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn rail(&self, cx: &Context<Self>, _layout: &settings_layout_geometry::Session) -> Stateful<Div> {
         div().id("rail").w(px(RAIL)).h_full().min_h_0().flex_none().flex().flex_col()
             .items_center().overflow_y_scroll().gap(px(6.0)).pt(px(14.0)).pb(px(12.0))
             .children(NAV.iter().map(|&(section, glyph)| self.nav_item(section, glyph, cx)))
             .child(div().flex_1().min_h_2())
-            .child(self.nav_item(Section::Settings, "settings", cx))
+            .children(std::iter::once(layout_measured!(_layout, Some("railSettings"),
+                self.nav_item(Section::Settings, "settings", cx))))
     }
 }
 
