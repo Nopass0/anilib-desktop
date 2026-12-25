@@ -4,7 +4,7 @@ use anilib_native::catalog;
 use gpui::{Animation, AnimationExt as _, AnyElement, Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use super::{
-    Content, Palette, WindowState,
+    Content, Palette, WindowState, settings_layout_geometry,
     themes::{self, Theme},
     feed_filter::FeedFilter,
     chrome::{icon, text_button},
@@ -55,6 +55,40 @@ fn message(title: &'static str, description: &'static str, p: Palette) -> Div {
 fn poster_width(available: f32) -> f32 {
     let columns = ((available + 14.0) / 156.0).floor().max(1.0);
     ((available + 14.0) / columns - 14.0).floor().max(142.0)
+}
+
+// Tauri's WebView page reserves a 10px scrollbar in addition to the 8/24px
+// insets, even where we keep GPUI's independent scroll viewport. The Settings
+// grid uses minmax(150px, 1fr), 10px gaps and 16px panel padding + 1px border.
+const SETTINGS_SCROLLBAR_GUTTER: f32 = 10.0;
+const SETTINGS_LEFT_INSET: f32 = 8.0;
+const SETTINGS_RIGHT_INSET: f32 = 24.0;
+const SETTINGS_MAX_WIDTH: f32 = 1100.0;
+const SETTINGS_GRID_MIN_TRACK: f32 = 150.0;
+const SETTINGS_GRID_GAP: f32 = 10.0;
+// Native Tauri's default text input measured 194 logical pixels at 96 DPI.
+// This is Settings-only; the quick theme picker still fills its wider panel.
+const SETTINGS_THEME_FILTER_WIDTH: f32 = 194.0;
+
+fn settings_theme_tile_width(viewport: f32) -> f32 {
+    let content = (viewport - 58.0 - SETTINGS_LEFT_INSET - SETTINGS_RIGHT_INSET
+        - SETTINGS_SCROLLBAR_GUTTER).clamp(0.0, SETTINGS_MAX_WIDTH);
+    let grid = (content - 2.0 * 17.0).max(0.0);
+    let columns = ((grid + SETTINGS_GRID_GAP) / (SETTINGS_GRID_MIN_TRACK + SETTINGS_GRID_GAP))
+        .floor().max(1.0);
+    let track = (grid - SETTINGS_GRID_GAP * (columns - 1.0)) / columns;
+    // Quantize down by a CSS layout subpixel rather than a whole pixel;
+    // never wrap the last card because tracks rounded upward.
+    ((track * 64.0).floor() / 64.0).min(grid)
+}
+
+#[cfg(test)]
+#[test]
+fn settings_pair_theme_tracks_reserve_scrollbar_and_fit_widths() {
+    assert_eq!(settings_theme_tile_width(976.0), 160.390625);
+    assert_eq!(settings_theme_tile_width(1360.0), 169.328125);
+    assert_eq!(settings_theme_tile_width(250.0), 116.0);
+    assert_eq!(settings_theme_tile_width(125.0), 0.0);
 }
 
 fn badge_surface() -> Div {
@@ -165,7 +199,7 @@ impl WindowState {
         }).detach();
     }
 
-    pub(super) fn page(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn page(&self, window: &Window, cx: &Context<Self>, layout: &settings_layout_geometry::Session) -> Stateful<Div> {
         // Refresh keeps the downloads scroll container and keyboard focus mounted.
         let scroll_id = match self.history.current() {
             Route::Static(Section::Downloads) => usize::MAX,
@@ -174,7 +208,7 @@ impl WindowState {
         };
         let id = ("section-scroll", scroll_id);
         if matches!(self.history.current(), Route::Static(Section::Settings)) {
-            return self.settings(window, cx);
+            return self.settings(window, cx, layout);
         }
         if matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. }) {
             return div().id(id).h_full().min_h_0().min_w_0().flex_1()
@@ -208,7 +242,8 @@ impl WindowState {
             .child(div().w_full().max_w(px(440.0)).child(self.account.clone())).into_any_element()
     }
 
-    fn theme_card(&self, theme: &'static Theme, width: f32, cx: &Context<Self>) -> Stateful<Div> {
+    fn theme_card(&self, theme: &'static Theme, width: f32, cx: &Context<Self>,
+        _layout: &settings_layout_geometry::Session, _index: Option<usize>) -> Stateful<Div> {
         let palette = self.palette();
         let swatch = theme.palette();
         let active = theme.id == self.theme.id;
@@ -231,8 +266,11 @@ impl WindowState {
         div().id(theme.id).focusable().tab_stop(true).w(px(width)).max_w_full().flex_none()
             .flex().flex_col().gap(px(7.0)).rounded(px(10.0)).cursor_pointer()
             .hover(|s| s.bg(rgb(palette.control))).focus(|s| s.bg(rgb(palette.hover)))
-            .child(preview)
-            .child(div().text_size(px(12.0)).text_color(rgb(if active { palette.text } else { palette.muted }))
+            .children(std::iter::once(layout_measured!(_layout, match _index {
+                Some(0) => Some("firstPreview"), Some(1) => Some("secondPreview"), _ => None,
+            }, preview)))
+            .child(div().text_size(px(12.0)).when(_index.is_some(), |d| d.line_height(px(18.0)))
+                .text_color(rgb(if active { palette.text } else { palette.muted }))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(format!("{} · {}", theme.name, theme.description)))
             .on_click(cx.listener(move |s, _, _, cx| s.select_theme(theme, cx)))
@@ -299,7 +337,7 @@ impl WindowState {
                 .child(div().id("quick-theme-grid").min_h_0().flex_1().overflow_y_scroll()
                     .child(div().flex().flex_wrap().gap_2()
                         .when(empty, |grid| grid.child("Темы не найдены"))
-                        .children(themes.map(|theme| self.theme_card(theme, 158.0, cx))))))
+                        .children(themes.map(|theme| self.theme_card(theme, 158.0, cx, &Default::default(), None))))))
     }
 
     fn scroll_settings_to(&self, index: usize) {
@@ -310,7 +348,7 @@ impl WindowState {
         }
     }
 
-    fn settings(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    fn settings(&self, window: &Window, cx: &Context<Self>, _layout: &settings_layout_geometry::Session) -> Stateful<Div> {
         use gpui::FontWeight;
 
         const SECTIONS: [(&str, &str, &str); 10] = [
@@ -330,9 +368,9 @@ impl WindowState {
         let nav = div().flex().flex_none().flex_wrap().gap_1().p(px(6.0)).rounded(px(12.0))
             .bg(rgb(p.chrome)).border_1().border_color(rgb(p.border))
             .children(SECTIONS.iter().enumerate().map(|(i, (label, _, _))|
-                div().id(("settings-section", i)).focusable().tab_stop(true).cursor_pointer()
-                    .h(px(27.0)).flex().items_center().px(px(11.0)).rounded(px(8.0))
-                    .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.muted))
+                layout_measured!(_layout, match i { 0 => Some("appearanceNav"), 9 => Some("accountNav"), _ => None }, div().id(("settings-section", i)).focusable().tab_stop(true).cursor_pointer()
+                    .h(px(28.75)).flex().items_center().px(px(11.0)).rounded(px(8.0))
+                    .text_size(px(12.5)).line_height(px(18.75)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.muted))
                     .hover(|d| d.bg(rgb(p.control)).text_color(rgb(p.text)))
                     .focus(|d| d.bg(rgb(p.control))).child(*label)
                     .on_click(cx.listener(move |s, _, _, cx| { s.scroll_settings_to(i); cx.notify(); }))
@@ -342,21 +380,19 @@ impl WindowState {
                             s.scroll_settings_to(i);
                             cx.notify();
                         }
-                    }))));
+                    })))));
 
         let filter = self.theme_search.trim().to_lowercase();
         let matches: Vec<_> = themes::all().iter().filter(|theme| theme.matches(&filter)).collect();
         let count = matches.len();
         let available: f32 = window.viewport_size().width.into();
-        // Reserve the main sidebar, horizontal content insets and the panel's padding.
-        let width = (available - 90.0).min(1100.0) - 34.0;
-        let columns = ((width + 10.0) / 160.0).floor().max(1.0);
-        let tile_width = ((width - 10.0 * (columns - 1.0)) / columns).floor().max(150.0);
-        let card = |glyph, title: String| panel(p).gap(px(14.0))
-            .child(div().flex().items_center().gap(px(12.0))
+        let tile_width = settings_theme_tile_width(available);
+        let card = |glyph, title: String, _appearance: bool| panel(p).gap(px(14.0))
+            .children(std::iter::once(layout_measured!(_layout, _appearance.then_some("appearanceHeading"),
+                div().flex().items_center().gap(px(12.0))
                 .child(div().size(px(26.0)).rounded(px(8.0)).bg(gpui::rgba((p.accent << 8) | 34))
                     .flex().items_center().justify_center().child(icon(glyph, p.accent, 17.0)))
-                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title)));
+                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title)))));
         let row = |title: &'static str, desc: &'static str, control: AnyElement| div()
             .flex().flex_wrap().items_center().justify_between().gap_3().py(px(10.0))
             .border_t_1().border_color(rgb(p.border))
@@ -365,12 +401,16 @@ impl WindowState {
             .child(control);
 
         let sections = div().id("settings-sections").track_scroll(&self.settings_scroll)
-            .min_h_0().flex_1().overflow_y_scroll().flex().flex_col().gap(px(18.0)).pb(px(48.0))
+            // Tauri has an empty section anchor between the navbar and card,
+            // so its two grid gaps total 36px. Keep the existing scroll owner.
+            .min_h_0().flex_1().mt(px(18.0)).overflow_y_scroll().flex().flex_col().gap(px(18.0)).pb(px(48.0))
             .children(SECTIONS.iter().enumerate().map(|(i, (_, name, glyph))| {
                 let body = match i {
-                    0 => card(glyph, format!("Оформление ({} тем)", themes::all().len()))
+                    0 => card(glyph, format!("Оформление ({} тем)", themes::all().len()), true)
+                        .child(div().flex().flex_col().gap(px(10.0)).min_w_0()
                         .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
-                            .child(self.theme_search(window, cx))
+                            .children(std::iter::once(layout_measured!(_layout, Some("themeFilter"),
+                                self.theme_search(window, cx).w(px(SETTINGS_THEME_FILTER_WIDTH)).max_w_full())))
                             .when(!self.theme_search.is_empty(), |d| d.child(
                                 div().id("clear-theme-filter").tab_stop(true).cursor_pointer().px(px(10.0))
                                     .text_size(px(12.5)).text_color(rgb(p.muted))
@@ -383,13 +423,26 @@ impl WindowState {
                                             cx.notify();
                                         }
                                     })))))
-                        .child(div().flex().flex_wrap().gap(px(10.0))
-                            .when(count == 0, |d| d.child(div().text_sm().text_color(rgb(p.muted)).child("Темы не найдены.")))
-                            .children(matches.iter().map(|t| self.theme_card(t, tile_width, cx))))
+                        .children(std::iter::once(layout_measured!(_layout, Some("themeGrid"),
+                            div().flex().flex_wrap().gap(px(10.0))
+                                .when(count == 0, |d| d.child(div().text_sm().text_color(rgb(p.muted)).child("Темы не найдены.")))
+                                .children(matches.iter().enumerate().map(|(i,t)|
+                                    layout_measured!(_layout, match i { 0 => Some("firstTile"), 1 => Some("secondTile"), _ => None },
+                                        self.theme_card(t, tile_width, cx, _layout, Some(i)))))))))
+                        .child(row("Случайная тема", "Ctrl+Shift+T — переключить на случайную тему.",
+                            layout_measured!(_layout, Some("randomTheme"),
+                                text_button("random-theme", "Мне повезёт", p)
+                                    .on_click(cx.listener(|s, _, _, cx| s.select_random_theme(cx)))
+                                    .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                                        if !e.is_held && matches!(e.keystroke.key.as_str(), "enter" | "space" | " ") {
+                                            cx.stop_propagation();
+                                            s.select_random_theme(cx);
+                                        }
+                                    }))).into_any_element()))
                         .when(!self.preferences.available() || self.theme_write_failed, |d| d.child(
                             div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
                                 "Не удалось сохранить настройки. Выбор действует в этой сессии."))),
-                    1 => card(glyph, (*name).into())
+                    1 => card(glyph, (*name).into(), false)
                         .child(row("Анимации", "", text_button("reduced-motion",
                             if self.reduce_motion { "Выкл" } else { "Полные" }, p)
                             .on_click(cx.listener(|s, _, _, cx| s.toggle_reduce_motion(cx)))
@@ -403,7 +456,7 @@ impl WindowState {
                             self.playback.home_carousel, p, cx, |s| s.playback.home_carousel = !s.playback.home_carousel)))
                         .child(row("Плавная прокрутка", "Для колеса мыши.", preference_switch("smooth-scroll",
                             self.playback.smooth_scroll, p, cx, |s| s.playback.smooth_scroll = !s.playback.smooth_scroll))),
-                    2 => card(glyph, (*name).into())
+                    2 => card(glyph, (*name).into(), false)
                         .child(row("Запускать серию автоматически", "", preference_switch("video-autoplay",
                             self.playback.autoplay, p, cx, |s| s.playback.autoplay = !s.playback.autoplay)))
                         .child(row("Создавать превью серий", "Кадры сохраняются в кэше и используются при следующем открытии.",
@@ -426,48 +479,20 @@ impl WindowState {
                                     s.playback.autoplay_next = !s.playback.autoplay_next;
                                     s.save_preferences(cx);
                                 })).into_any_element()))
-                        .child(row("Перемотка стрелками", "",
-                            div().flex().gap_1().children([5, 10, 15, 30].map(|step| {
-                                div().id(("playback-step", step as usize)).tab_stop(true).rounded_md()
-                                    .px_2().py_1().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover))).cursor_pointer()
-                                    .when(self.playback.seek_step == step, |d| d.text_color(rgb(p.accent)))
-                                    .child(format!("{step} с"))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.playback.seek_step = step;
-                                        s.save_preferences(cx);
-                                    }))
-                            })).into_any_element())),
-                    6 => card(glyph, (*name).into())
                         .child(row("Соединения для серии", "Параллельная загрузка фрагментов.",
-                            div().flex().gap_1().children([2, 4, 8, 12, 16].map(|connections| {
-                                div().id(("video-connections", connections as usize)).tab_stop(true).cursor_pointer()
-                                    .px_3().py_1().rounded_md().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover)))
-                                    .when(self.playback.stream_connections == connections, |d| d.text_color(rgb(p.accent)))
-                                    .child(connections.to_string())
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.playback.stream_connections = connections;
-                                        s.save_preferences(cx);
-                                    }))
-                            })).into_any_element()))
+                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Connections, p, cx)))
                         .child(row("Лимит видеокэша", "Скачанные серии хранятся отдельно.",
-                            div().flex().gap_1().children([2, 5, 10, 25, 50].map(|limit| {
-                                div().id(("video-cache", limit as usize)).tab_stop(true).cursor_pointer()
-                                    .px_3().py_1().rounded_md().bg(rgb(p.control)).hover(|d| d.bg(rgb(p.hover)))
-                                    .when(self.playback.video_cache_gb == limit, |d| d.text_color(rgb(p.accent)))
-                                    .child(format!("{limit} ГБ"))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.playback.video_cache_gb = limit;
-                                        s.save_preferences(cx);
-                                    }))
-                            })).into_any_element())),
-                    8 => card(glyph, (*name).into())
+                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Cache, p, cx)))
+                        .child(row("Шаг перемотки", "Для клавиш плеера.",
+                            super::settings_tuning::stepper(self, super::settings_tuning::Setting::Seek, p, cx))),
+                    8 => card(glyph, (*name).into(), false)
                         .children([
                             ("Поиск аниме", "Ctrl + K"), ("Назад / вперёд", "Alt + ← / →"),
                             ("Сменить фокус", "Tab / Shift + Tab"), ("Открыть эту справку", "F1"),
-                            ("Меню тайтла", "Shift + F10"),
+                            ("Меню тайтла", "Shift + F10"), ("Случайная тема", "Ctrl + Shift + T"),
                         ].map(|(label, key)| row(label, "", div().px_2().py_1().rounded_md()
                             .text_xs().bg(rgb(p.control)).text_color(rgb(p.muted)).child(key).into_any_element()))),
-                    9 => card(glyph, (*name).into())
+                    9 => card(glyph, (*name).into(), false)
                         .child(row("Вход в AnimeLib", "Открывает отдельный экран аккаунта.", text_button(
                             "settings-account", "Открыть аккаунт", p)
                             .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx)))
@@ -477,17 +502,19 @@ impl WindowState {
                                     s.navigate(Route::section(Section::Account), w, cx);
                                 }
                             })).into_any_element())),
-                    _ => card(glyph, (*name).into()).child(div().text_sm().text_color(rgb(p.dim))
+                    _ => card(glyph, (*name).into(), false).child(div().text_sm().text_color(rgb(p.dim))
                         .child("Настройки этого раздела пока не перенесены в GPUI.")),
                 };
-                body.flex_none()
+                layout_measured!(_layout, (i == 0).then_some("appearancePanel"), body.flex_none())
             }));
         div().id("settings-layout").w_full().h_full().min_w_0().min_h_0().flex_1()
-            .pt(px(14.0)).pr(px(24.0)).pl(px(8.0)).flex()
-            .child(div().w_full().max_w(px(1100.0)).min_h_0().flex().flex_col().gap(px(18.0))
-                .child(div().flex_none().my(px(4.0)).text_size(px(21.0)).font_weight(FontWeight::SEMIBOLD)
-                    .child("Настройки"))
-                .child(nav).child(sections))
+            .pt(px(18.0)).pr(px(SETTINGS_RIGHT_INSET + SETTINGS_SCROLLBAR_GUTTER))
+            .pl(px(SETTINGS_LEFT_INSET)).flex()
+            .child(div().w_full().max_w(px(SETTINGS_MAX_WIDTH)).min_h_0().flex().flex_col().gap(px(18.0))
+                .children(std::iter::once(layout_measured!(_layout, Some("heading"),
+                    div().flex_none().my(px(4.0)).h(px(25.2)).text_size(px(21.0))
+                        .line_height(px(25.2)).font_weight(FontWeight::SEMIBOLD).child("Настройки"))))
+                .children(std::iter::once(layout_measured!(_layout, Some("sectionNav"), nav))).child(sections))
     }
 
     /// The Tauri home structure: art behind a shaded banner, portrait cover and slide controls.

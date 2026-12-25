@@ -37,11 +37,7 @@ impl Media {
                     root.join("video-cache"),
                     root.join("Downloads"),
                     &root.join("downloads.json"),
-                    MediaTuning {
-                        connections: usize::from(prefs.stream_connections),
-                        cache_limit: u64::from(prefs.video_cache_gb) * 1024 * 1024 * 1024,
-                        ..MediaTuning::default()
-                    },
+                    MediaTuning::default().with_playback_limits(prefs.stream_connections, prefs.video_cache_gb),
                     Arc::new(NullSink),
                 )
             }),
@@ -52,10 +48,7 @@ impl Media {
 
     pub(super) fn apply_preferences(&self, prefs: super::prefs::PlaybackPreferences) {
         if let Some(manager) = &self.manager {
-            let mut tuning = manager.tuning();
-            tuning.connections = usize::from(prefs.stream_connections);
-            tuning.cache_limit = u64::from(prefs.video_cache_gb) * 1024 * 1024 * 1024;
-            manager.set_tuning(tuning);
+            manager.set_playback_limits(prefs.stream_connections, prefs.video_cache_gb);
         }
     }
 

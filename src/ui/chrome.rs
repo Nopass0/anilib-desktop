@@ -7,13 +7,32 @@ use gpui::{
 use rand::seq::SliceRandom;
 
 use super::{
-    Content, LOGO_PATH, Palette, SettingsTab, WindowState,
+    Content, LOGO_PATH, Palette, SettingsTab, WindowState, settings_layout_geometry,
     routing::{Route, Section},
 };
 
 #[cfg(windows)]
 #[path = "windows_caption.rs"]
 mod windows_caption;
+
+#[cfg(all(windows, debug_assertions))]
+#[path = "titlebar_geometry.rs"]
+mod titlebar_geometry;
+
+// In ordinary builds the exact original elements are passed through. The
+// runtime opt-out also converts the unchanged element into its usual dynamic
+// representation, without adding a child, layout node or hitbox.
+// The measured children use ParentElement::children with a single item:
+// GPUI 0.2.2 dispatches IntoElement::into_any_element there, whereas child
+// would wrap an existing AnyElement in an extra Drawable.
+macro_rules! measured {
+    ($session:ident, $key:literal, $element:expr) => {{
+        #[cfg(all(windows, debug_assertions))]
+        { titlebar_geometry::measure(&$session, $key, $element) }
+        #[cfg(not(all(windows, debug_assertions)))]
+        { $element }
+    }};
+}
 
 const TITLEBAR: f32 = 40.0;
 const RAIL: f32 = 58.0;
@@ -114,14 +133,22 @@ fn drag_area(element: Div, _slot: usize) -> Div {
     })
 }
 
-/// Reserve equal left and right toolbar real estate while allowing the 600px search to shrink.
-fn search_width(viewport: f32, controls: bool) -> f32 {
-    let wings = if controls { 650.0 } else { 380.0 };
-    (viewport - wings).clamp(100.0, 600.0)
+/// Match the desktop flex contract: a zero-basis wing may grow, but its
+/// non-shrinking controls and automatic min-content width take precedence.
+fn titlebar_wing() -> Div {
+    div().h_full().flex_1().flex_shrink_0().flex().items_center().gap_1()
+}
+
+/// Allocate up to 600px for search; when the actual wings need more room,
+/// shrink search rather than letting a wing's controls overflow into it.
+fn titlebar_search() -> Div {
+    div().w(px(600.0)).min_w(px(0.0)).flex_initial()
 }
 
 impl WindowState {
-    pub(super) fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn titlebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        #[cfg(all(windows, debug_assertions))]
+        let geometry = titlebar_geometry::begin(self.settings_pair_attestation == Some(true));
         #[cfg(windows)]
         windows_caption::begin_frame(window, self.title_menu.is_none() && !self.quick_themes && !window.is_fullscreen());
         let p = self.palette();
@@ -139,14 +166,14 @@ impl WindowState {
             .child(div().flex().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD)
                 .child("Ani").child(div().text_color(rgb(p.accent)).child("Lib"))), 0);
 
-        let search = div().id("native-search").tab_stop(true).track_focus(&self.search_focus)
+        let search = titlebar_search().id("native-search").tab_stop(true).track_focus(&self.search_focus)
             .on_key_down(cx.listener(Self::edit_search))
             .on_click(cx.listener(|state, _, window, cx| {
                 state.search_focus.focus(window);
                 cx.notify();
             }))
-            .w(px(search_width(window.viewport_size().width.into(), controls))).h(px(28.0))
-            .flex_none().flex().items_center().overflow_hidden().gap_2().pl(px(10.0)).pr(px(6.0))
+            .h(px(28.0))
+            .flex().items_center().overflow_hidden().gap_2().pl(px(10.0)).pr(px(6.0))
             .rounded(px(8.0)).bg(rgb(p.control)).border_1().hover(|s| s.bg(rgb(p.hover)))
             .border_color(rgb(if search_focused { p.accent } else { p.border }))
             .cursor(gpui::CursorStyle::IBeam)
@@ -158,55 +185,58 @@ impl WindowState {
                 .border_color(rgb(p.border)).text_color(rgb(p.dim))
                 .child(if search_focused { "Enter" } else { "Ctrl K" }));
 
-        let left = div().h_full().flex_1().min_w_0().flex().items_center().gap_1()
-            .child(brand)
-            .child(icon_button("history-back", "back", "Назад · Alt+←", p, back)
-                .when(back, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(false, w, cx)))))
-            .child(icon_button("history-forward", "forward", "Вперёд · Alt+→", p, forward)
-                .when(forward, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(true, w, cx)))))
-            .child(drag_area(div().flex_1().h_full(), 1));
+        let left = titlebar_wing()
+            .children(std::iter::once(measured!(geometry, "brand", brand)))
+            .children(std::iter::once(measured!(geometry, "back", icon_button("history-back", "back", "Назад · Alt+←", p, back)
+                .when(back, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(false, w, cx)))))))
+            .children(std::iter::once(measured!(geometry, "forward", icon_button("history-forward", "forward", "Вперёд · Alt+→", p, forward)
+                .when(forward, |b| b.on_click(cx.listener(|s, _, w, cx| s.history_go(true, w, cx)))))))
+            .child(drag_area(div().flex_1().min_w_0().h_full(), 1));
 
-        let right = div().h_full().flex_1().min_w_0().flex().items_center().justify_end().gap_1()
-            .child(drag_area(div().flex_1().h_full(), 2))
-            .child(icon_button("title-random", "dice", "Случайный тайтл с текущей страницы", p, can_pick)
+        let right = titlebar_wing().justify_end()
+            .child(drag_area(div().flex_1().min_w_0().h_full(), 2))
+            .children(std::iter::once(measured!(geometry, "random", icon_button("title-random", "dice", "Случайный тайтл с текущей страницы", p, can_pick)
                 .when(can_pick, |b| b.on_click(cx.listener(|s, _, w, cx| {
                     if let Content::Feed(feed) = &s.content {
                         let title = feed.items.choose(&mut rand::thread_rng()).cloned();
                         if let Some(title) = title { s.navigate(Route::Details(Box::new(title)), w, cx); }
                     }
-                }))))
-            .child(icon_button("title-keys", "keyboard", "Горячие клавиши · F1", p, true)
-                .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Keys, w, cx))))
-            .child(div().id("title-theme").tab_stop(true).size(px(30.0)).flex_none()
+                }))))))
+            .children(std::iter::once(measured!(geometry, "keys", icon_button("title-keys", "keyboard", "Горячие клавиши · F1", p, true)
+                .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsTab::Keys, w, cx))))))
+            .children(std::iter::once(measured!(geometry, "theme", div().id("title-theme").tab_stop(true).size(px(30.0)).flex_none()
                 .flex().items_center().justify_center().rounded_md().cursor_pointer()
                 .hover(|el| el.bg(rgb(p.control))).tooltip(tooltip("Выбрать тему", p))
                 .child(div().size(px(14.0)).rounded_full().bg(linear_gradient(120.0,
                     linear_color_stop(rgb(p.accent), 0.0),
                     linear_color_stop(rgb(p.accent_end), 1.0))))
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_theme_picker(w, cx))))
-            .child(text_button("title-account", "", p).h(px(27.0)).gap_1().px_2().flex_none()
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_theme_picker(w, cx))))))
+            .children(std::iter::once(measured!(geometry, "guest", text_button("title-account", "", p).h(px(27.0)).gap_1().px_2().flex_none()
                 .child(div().max_w(px(95.0)).truncate().child(self.account.read(cx).username().unwrap_or("Аккаунт").to_owned()))
                 .child(icon(if self.account.read(cx).api().is_some() { "user-round" } else { "account" }, p.muted, 15.0))
-                .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))
+                .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::section(Section::Account), w, cx))))))
             .when(controls, |b| {
-                b.child(div().ml_2().h_full().flex().flex_none().items_center()
-                    .child(window_button("window-minimize", "minimize", "Свернуть", p,
-                        CaptionAction::Minimize))
-                    .child(window_button("window-maximize",
+                b.children(std::iter::once(measured!(geometry, "windowControls", div().ml_2().h_full().flex().flex_none().items_center()
+                    .children(std::iter::once(measured!(geometry, "minimize", window_button("window-minimize", "minimize", "Свернуть", p,
+                        CaptionAction::Minimize))))
+                    .children(std::iter::once(measured!(geometry, "maximize", window_button("window-maximize",
                         if maximized { "restore" } else { "maximize" },
                         if maximized { "Восстановить" } else { "Развернуть" }, p,
-                        CaptionAction::ToggleMaximize))
-                    .child(window_button("window-close", "close", "Закрыть", p,
-                        CaptionAction::Close)))
+                        CaptionAction::ToggleMaximize))))
+                    .children(std::iter::once(measured!(geometry, "close", window_button("window-close", "close", "Закрыть", p,
+                        CaptionAction::Close)))))))
             });
 
-        div().relative().h(px(TITLEBAR)).flex_none().flex().items_center().gap_3().pl_3()
+        let bar = div().relative().h(px(TITLEBAR)).flex_none().flex().items_center().gap_3().pl_3()
             .bg(rgb(p.chrome)).border_b_1().border_color(rgb(p.border))
-            .child(left).child(search).child(right)
+            .children(std::iter::once(measured!(geometry, "left", left)))
+            .children(std::iter::once(measured!(geometry, "searchBox", search)))
+            .children(std::iter::once(measured!(geometry, "right", right)))
             .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).flex().justify_center()
                 .child(div().w_2_3().h_full().bg(linear_gradient(90.0,
                     linear_color_stop(gpui::rgba(p.accent << 8), 0.0),
-                    linear_color_stop(gpui::rgba((p.accent_end << 8) | 0x18), 1.0)))))
+                    linear_color_stop(gpui::rgba((p.accent_end << 8) | 0x18), 1.0)))));
+        measured!(geometry, "titlebar", bar)
     }
 
     fn nav_item(&self, section: Section, glyph: &'static str, cx: &Context<Self>) -> Stateful<Div> {
@@ -229,12 +259,13 @@ impl WindowState {
             }))
     }
 
-    pub(super) fn rail(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn rail(&self, cx: &Context<Self>, _layout: &settings_layout_geometry::Session) -> Stateful<Div> {
         div().id("rail").w(px(RAIL)).h_full().min_h_0().flex_none().flex().flex_col()
             .items_center().overflow_y_scroll().gap(px(6.0)).pt(px(14.0)).pb(px(12.0))
             .children(NAV.iter().map(|&(section, glyph)| self.nav_item(section, glyph, cx)))
             .child(div().flex_1().min_h_2())
-            .child(self.nav_item(Section::Settings, "settings", cx))
+            .children(std::iter::once(layout_measured!(_layout, Some("railSettings"),
+                self.nav_item(Section::Settings, "settings", cx))))
     }
 }
 
@@ -243,9 +274,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_scales_like_the_desktop_toolbar() {
-        assert_eq!(search_width(1360.0, true), 600.0);
-        assert_eq!(search_width(960.0, true), 310.0);
-        assert!(search_width(700.0, true) >= 100.0);
+    fn toolbar_flex_contract_uses_intrinsic_wings_and_shrinkable_search() {
+        let mut wing = titlebar_wing();
+        let style = wing.style();
+        assert_eq!(style.flex_grow, Some(1.0));
+        assert_eq!(style.flex_shrink, Some(0.0));
+        assert_eq!(style.flex_basis, Some(gpui::relative(0.0).into()));
+        // Unset means GPUI Style's automatic minimum, not an explicit zero.
+        assert_eq!(style.min_size.width, None);
+
+        let mut search = titlebar_search();
+        let style = search.style();
+        assert_eq!(style.flex_grow, Some(0.0));
+        assert_eq!(style.flex_shrink, Some(1.0));
+        assert_eq!(style.flex_basis, Some(gpui::Length::Auto));
+        assert_eq!(style.size.width, Some(px(600.0).into()));
+        assert_eq!(style.min_size.width, Some(px(0.0).into()));
     }
 }

@@ -2,12 +2,15 @@ name: AniLib GPUI experiment
 on:
   push:
     branches: [experimental, capture/profile-avatar]
+  pull_request:
+    branches: [experimental]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   native:
     name: GPUI / ${{ matrix.os }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
@@ -23,6 +26,32 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth x11-utils imagemagick openbox
       - run: rustc -Vv
       - run: cargo test --locked --no-default-features --lib
+      - name: Test native settings keys
+        run: |
+          cargo test --locked --bin anilib-native ui::tuning_steps::
+      - name: Test random theme registry and keyboard chord
+        run: |
+          cargo test --locked --bin anilib-native ui::themes::tests::
+      - name: Test independent Settings pair predicates
+        run: cargo test --locked --bin anilib-native settings_pair
+      - name: Test native toolbar flex contract
+        run: |
+          cargo test --locked --bin anilib-native ui::chrome::tests::
+      - name: Test titlebar geometry receipt guard
+        run: python -B platform/windows/titlebar-geometry.py --self-test
+      - name: Test Settings layout geometry receipt guard
+        run: python -B platform/windows/settings-layout-geometry.py --self-test
+      - name: Test playback preference trace verifier
+        run: python -m unittest discover -s tools -p test_verify_playback_preference_trace.py
+      - name: Test native screenshot comparison guard
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/anilib-pixel-venv"
+          "${RUNNER_TEMP}/anilib-pixel-venv/bin/python" -m pip install --only-binary=:all: Pillow==11.3.0
+          "${RUNNER_TEMP}/anilib-pixel-venv/bin/python" -m unittest discover -s tools -p test_compare_native_pixels.py
+      - name: Test native preference round-trip
+        run: |
+          cargo test --locked --bin anilib-native ui::prefs::
       - run: cargo build --locked
       - name: Check embedded Windows controls manifest
         if: runner.os == 'Windows'
@@ -97,12 +126,114 @@ jobs:
       - name: Drag, maximize, restore, minimize and close a real Windows window
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          ANILIB_CAPTURE_OWNED_CLIENT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4' }}
         run: |
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'AniLibCaptionSmokeData'
           $prefs = Join-Path $env:LOCALAPPDATA 'AniLibNative'
           New-Item -ItemType Directory -Force $prefs | Out-Null
           '{"version":1,"theme":"aurora","reduce_motion":false}' | Set-Content -Encoding utf8 -LiteralPath (Join-Path $prefs 'preferences.json')
-          ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+          if ($env:ANILIB_CAPTURE_OWNED_CLIENT -eq 'true') {
+            $capture = Join-Path $env:RUNNER_TEMP 'AniLibCaptionClient'
+            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe -CaptureClientDirectory $capture -RandomTheme
+          } else {
+            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe
+          }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4'
+        with:
+          name: owned-gpui-caption-window
+          path: |
+            ${{ runner.temp }}/AniLibCaptionClient/caption-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/caption-client.json
+            ${{ runner.temp }}/AniLibCaptionClient/settings-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/settings-client.json
+            ${{ runner.temp }}/AniLibCaptionClient/settings-reopen-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/settings-reopen-client.json
+          if-no-files-found: error
+      - name: Capture the independent guest Settings pair
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP ('AniLibSettingsPairSmoke-' + [Guid]::NewGuid().ToString('N'))
+          $capture = Join-Path $env:RUNNER_TEMP 'AniLibSettingsPairClient'
+          if (Test-Path -LiteralPath $capture) { throw 'Capture destination already exists.' }
+          $null = New-Item -ItemType Directory -Path $profile
+          $priorLocal = $env:LOCALAPPDATA
+          $priorPort = $env:ANILIB_SETTINGS_PAIR_PORT
+          $netKeys = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
+          $priorNet = @{}
+          foreach ($key in $netKeys) { $priorNet[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
+          $server = $null
+          try {
+            $env:LOCALAPPDATA = $profile
+            $prefs = Join-Path $profile 'AniLibNative'
+            $null = New-Item -ItemType Directory -Path $prefs
+            [IO.File]::WriteAllText((Join-Path $prefs 'preferences.json'),
+              '{"version":1,"theme":"warm","reduce_motion":true,"playback":{"stream_connections":3,"video_cache_gb":17,"seek_step":13}}',
+              [Text.UTF8Encoding]::new($false))
+            $python = (Get-Command python -CommandType Application).Source
+            $serverScript = (Resolve-Path ./platform/windows/settings-pair-server.py).Path
+            $start = [Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = $python
+            $start.WorkingDirectory = $profile
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.ArgumentList.Add('-B')
+            $start.ArgumentList.Add($serverScript)
+            $server = [Diagnostics.Process]::Start($start)
+            $ready = Join-Path $profile 'settings-pair-port'
+            $deadline = [DateTime]::UtcNow.AddSeconds(8)
+            do {
+              $server.Refresh()
+              if ($server.HasExited) { throw 'Owned local fixture server exited.' }
+              if (Test-Path -LiteralPath $ready -PathType Leaf) { break }
+              Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (-not (Test-Path -LiteralPath $ready -PathType Leaf)) { throw 'No owned fixture listener.' }
+            $portText = [IO.File]::ReadAllText($ready)
+            if ($portText -cnotmatch '^[1-9][0-9]{3,4}$' -or
+                [int]$portText -le 1024 -or [int]$portText -gt 65535) { throw 'Invalid fixture listener port.' }
+            $listen = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$portText) -ErrorAction SilentlyContinue)
+            if ($listen.Count -ne 1 -or $listen[0].LocalAddress -ne '127.0.0.1' -or
+                $listen[0].OwningProcess -ne $server.Id) { throw 'Fixture listener not owned by local server.' }
+            $env:ANILIB_SETTINGS_PAIR_PORT = $portText
+            $env:HTTP_PROXY = "http://127.0.0.1:$portText"
+            $env:HTTPS_PROXY = $env:HTTP_PROXY
+            $env:ALL_PROXY = $env:HTTP_PROXY
+            $env:NO_PROXY = '127.0.0.1,localhost'
+            ./platform/windows/smoke-caption.ps1 -Executable ./target/debug/anilib-native.exe -CaptureClientDirectory $capture -SettingsPair
+          } finally {
+            $env:LOCALAPPDATA = $priorLocal
+            $env:ANILIB_SETTINGS_PAIR_PORT = $priorPort
+            foreach ($key in $netKeys) { [Environment]::SetEnvironmentVariable($key,$priorNet[$key],'Process') }
+            if ($null -ne $server) {
+              $server.Refresh()
+              if (-not $server.HasExited) {
+                $server.Kill()
+                if (-not $server.WaitForExit(5000)) { throw 'Owned fixture server did not stop.' }
+              }
+              $server.Dispose()
+            }
+            if (Test-Path -LiteralPath $profile) {
+              $item = Get-Item -LiteralPath $profile
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Refusing to clean unexpected Settings pair profile.'
+              }
+              Remove-Item -LiteralPath $profile -Recurse -Force
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        if: success() && runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4'
+        with:
+          name: owned-gpui-settings-pair
+          path: |
+            ${{ runner.temp }}/AniLibSettingsPairClient/settings-client.png
+            ${{ runner.temp }}/AniLibSettingsPairClient/settings-client.json
+            ${{ runner.temp }}/AniLibSettingsPairClient/titlebar-geometry.json
+            ${{ runner.temp }}/AniLibSettingsPairClient/settings-layout-geometry.json
+          if-no-files-found: error
       - name: Test the avatar screenshot gate
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p test_verify_avatar_frame.py
@@ -116,6 +247,7 @@ jobs:
           path: |
             target/avatar-smoke/A.png
             target/avatar-smoke/B.png
+            target/avatar-smoke/MISSING.png
             target/avatar-smoke/GUEST.png
             target/avatar-smoke/fixture.log
             target/avatar-smoke/window.log

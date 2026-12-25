@@ -1,5 +1,22 @@
 //! Native shell, page data loading and focused keyboard dispatch.
 
+// Preserve the original element/layout/hitbox. In a debug fixture the
+// existing Element wrapper forwards every phase and records paint bounds;
+// outside that fixture conversion is the ordinary original into_any().
+#[cfg(all(windows, debug_assertions))]
+mod settings_layout_geometry;
+#[cfg(not(all(windows, debug_assertions)))]
+mod settings_layout_geometry { pub(super) type Session = (); }
+
+macro_rules! layout_measured {
+    ($session:expr, $key:expr, $element:expr) => {{
+        #[cfg(all(windows, debug_assertions))]
+        { settings_layout_geometry::measure($session, $key, $element) }
+        #[cfg(not(all(windows, debug_assertions)))]
+        { $element }
+    }};
+}
+
 mod ambient;
 mod chrome;
 mod catalog_filters;
@@ -9,6 +26,8 @@ mod icons;
 mod pages;
 mod posters;
 mod routing;
+mod settings_tuning;
+mod tuning_steps;
 mod prefs;
 mod theme_presets;
 mod themes;
@@ -116,6 +135,8 @@ pub(crate) struct WindowState {
     quick_themes: bool,
     preferences: Preferences,
     theme_write_failed: bool,
+    #[cfg(all(windows, debug_assertions))]
+    settings_pair_attestation: Option<bool>,
     settings_scroll: gpui::ScrollHandle,
     page_scroll: gpui::ScrollHandle,
     wheel_target: Option<f32>,
@@ -145,6 +166,50 @@ pub(crate) struct WindowState {
     media: watch_page::Media,
     #[cfg(windows)]
     movie: Option<watch_page::Movie>,
+}
+
+#[cfg(any(test, all(windows, debug_assertions)))]
+#[derive(Clone, Copy)]
+struct SettingsPairState<'a> {
+    theme: &'a str,
+    reduced: bool,
+    connections: u8,
+    cache: u32,
+    seek: u32,
+    guest: bool,
+    top: bool,
+    route: bool,
+    clean_ui: bool,
+}
+
+#[cfg(any(test, all(windows, debug_assertions)))]
+impl SettingsPairState<'_> {
+    fn matches(self) -> bool {
+        self.theme == "warm" && self.reduced && self.connections == 3
+            && self.cache == 17 && self.seek == 13 && self.guest && self.top
+            && self.route && self.clean_ui
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_pair_requires_actual_loaded_render_state() {
+    let ready = SettingsPairState { theme: "warm", reduced: true, connections: 3,
+        cache: 17, seek: 13, guest: true, top: true, route: true, clean_ui: true };
+    assert!(ready.matches());
+    for wrong in [
+        SettingsPairState { theme: "aurora", ..ready },
+        SettingsPairState { reduced: false, ..ready },
+        SettingsPairState { connections: 8, ..ready },
+        SettingsPairState { cache: 10, ..ready },
+        SettingsPairState { seek: 10, ..ready },
+        SettingsPairState { guest: false, ..ready },
+        SettingsPairState { top: false, ..ready },
+        SettingsPairState { route: false, ..ready },
+        SettingsPairState { clean_ui: false, ..ready },
+    ] {
+        assert!(!wrong.matches());
+    }
 }
 
 /// Fit the Tauri-sized default to a small display before the platform centers it.
@@ -218,6 +283,8 @@ pub(crate) fn open(
                     quick_themes: false,
                     preferences,
                     theme_write_failed: false,
+                    #[cfg(all(windows, debug_assertions))]
+                    settings_pair_attestation: None,
                     settings_scroll: gpui::ScrollHandle::new(),
                     page_scroll: gpui::ScrollHandle::new(),
                     wheel_target: None,
@@ -260,6 +327,42 @@ pub(crate) fn open(
 }
 
 impl WindowState {
+    // Debug Windows fixture receives fixed assertions only, never account
+    // names, URLs, credentials or arbitrary preferences. Observe actual
+    // loaded state at Settings render; do not alter it or request redraws.
+    #[cfg(all(windows, debug_assertions))]
+    fn trace_settings_pair(&mut self, cx: &Context<Self>) {
+        if std::env::var_os("ANILIB_SETTINGS_PAIR_CAPTURE").as_deref()
+            != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+        let offset = self.settings_scroll.offset();
+        let ready = SettingsPairState {
+            theme: self.theme.id,
+            reduced: self.reduce_motion,
+            connections: self.playback.stream_connections,
+            cache: self.playback.video_cache_gb,
+            seek: self.playback.seek_step,
+            guest: self.account.read(cx).capture_is_guest(),
+            top: f32::from(offset.x) == 0.0 && f32::from(offset.y) == 0.0,
+            route: matches!(self.history.current(), Route::Static(Section::Settings))
+                && matches!(self.content, Content::Static),
+            clean_ui: !self.quick_themes && self.title_menu.is_none()
+                && self.theme_search.is_empty() && !self.theme_write_failed,
+        }.matches();
+        match (self.settings_pair_attestation, ready) {
+            (None, true) => {
+                self.settings_pair_attestation = Some(true);
+                eprintln!("AniLib settings pair: loaded guest settings ready");
+            }
+            (Some(true), false) => {
+                self.settings_pair_attestation = Some(false);
+                eprintln!("AniLib settings pair: invalidated");
+            }
+            _ => {}
+        }
+    }
+
     fn palette(&self) -> Palette {
         self.theme.palette()
     }
@@ -268,6 +371,10 @@ impl WindowState {
         if self.theme.id == theme.id && !self.theme_write_failed { return; }
         self.theme = theme;
         self.apply_appearance(cx);
+    }
+
+    fn select_random_theme(&mut self, cx: &mut Context<Self>) {
+        self.select_theme(themes::random_other(self.theme.id), cx);
     }
 
     fn toggle_reduce_motion(&mut self, cx: &mut Context<Self>) {
@@ -434,6 +541,14 @@ impl WindowState {
         }
         if matches!(route, Route::Static(_)) {
             self.content = Content::Static;
+            #[cfg(all(windows, debug_assertions))]
+            if matches!(route, Route::Static(Section::Settings))
+                && std::env::var_os("ANILIB_SETTINGS_CAPTURE_ROUTE").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+            {
+                eprintln!("AniLib capture route: settings");
+                eprintln!("AniLib capture theme: {}", self.theme.id);
+            }
             cx.notify();
             return;
         }
@@ -592,6 +707,16 @@ impl WindowState {
             cx.stop_propagation();
             return;
         }
+        match themes::random_theme_key(&key.key, key.modifiers.control, key.modifiers.shift,
+            key.modifiers.alt, key.modifiers.platform, event.is_held) {
+            themes::RandomThemeKey::Select => {
+                self.select_random_theme(cx);
+                cx.stop_propagation();
+                return;
+            }
+            themes::RandomThemeKey::Consume => { cx.stop_propagation(); return; }
+            themes::RandomThemeKey::Ignore => {}
+        }
         if self.history.current().active() == Some(Section::Account) { return; }
         if key.key == "f1" {
             self.open_settings(SettingsTab::Keys, window, cx);
@@ -619,23 +744,37 @@ impl Render for WindowState {
         self.ease_page_scroll(window);
         let p = self.palette();
         let fullscreen = window.is_fullscreen() && matches!(self.history.current(), Route::Watch { .. } | Route::Offline { .. });
-        let page = self.page(window, cx);
+        #[cfg(all(windows, debug_assertions))]
+        self.trace_settings_pair(cx);
+        #[cfg(all(windows, debug_assertions))]
+        let layout = settings_layout_geometry::begin(
+            self.settings_pair_attestation == Some(true),
+            (matches!(self.history.current(), Route::Static(Section::Settings))
+                && matches!(self.content, Content::Static)
+                && !self.quick_themes && self.title_menu.is_none())
+                .then(|| self.theme_search.eq_ignore_ascii_case("aurora")),
+            &self.settings_scroll);
+        #[cfg(not(all(windows, debug_assertions)))]
+        let layout = ();
+        let page = self.page(window, cx, &layout);
         let page = if !self.reduce_motion && window.is_window_active() && !matches!(self.content, Content::Loading) {
             page.with_animation(("page-arrival", self.generation as usize),
                 Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_in_out),
                 |view, progress| view.opacity(0.86 + 0.14 * progress)).into_any_element()
         } else {
-            page.into_any_element()
+            layout_measured!(&layout, Some("page"), page).into_any_element()
         };
         div().relative().size_full().flex().flex_col()
             .text_color(rgb(p.text)).text_size(px(14.0))
             .font_family(crate::native_fonts::family(cx))
             .track_focus(&self.page_focus)
             .on_key_down(cx.listener(Self::keyboard))
-            .when(!fullscreen, |root| root.child(self.titlebar(window, cx)))
-            .child(div().flex().flex_1().min_h_0()
-                .when(!fullscreen, |root| root.child(self.rail(cx)))
-                .child(page))
+            .when(!fullscreen, |root| root.children(std::iter::once(self.titlebar(window, cx))))
+            .children(std::iter::once(layout_measured!(&layout, Some("complete"),
+                div().flex().flex_1().min_h_0()
+                    .when(!fullscreen, |root| root.children(std::iter::once(
+                        layout_measured!(&layout, Some("rail"), self.rail(cx, &layout)))))
+                    .child(page))))
             .when(self.quick_themes, |root| root.child(self.quick_theme_picker(window, cx)))
             .when_some(self.title_menu_overlay(window, cx), |d, menu| d.child(menu))
     }

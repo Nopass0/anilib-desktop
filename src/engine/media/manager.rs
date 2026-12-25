@@ -43,6 +43,23 @@ impl Default for MediaTuning {
     }
 }
 
+impl MediaTuning {
+    /// Apply native playback controls while keeping the other media settings.
+    ///
+    /// `connections` is the caller-validated per-asset limit and `cache_gib`
+    /// is a binary GiB count. As in Tauri, the connection count also sets
+    /// read-ahead (twice the count, at least four chunks) and prefetch
+    /// concurrency (one third rounded down, with a floor of one).
+    /// Storage lifetime, image limit and notification settings stay unchanged.
+    pub fn with_playback_limits(mut self, connections: u8, cache_gib: u32) -> Self {
+        self.connections = usize::from(connections);
+        self.readahead_chunks = (u64::from(connections) * 2).max(4);
+        self.prefetch_connections = (self.connections / 3).max(1);
+        self.cache_limit = u64::from(cache_gib) * (1 << 30);
+        self
+    }
+}
+
 /// What the player receives after opening a source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -285,6 +302,16 @@ impl MediaManager {
     /// Updates tunables (new assets use the new connection count).
     pub fn set_tuning(&self, t: MediaTuning) {
         *self.tuning.write() = t;
+    }
+
+    /// Apply only the native playback controls with one media-state write lock.
+    ///
+    /// An already opened asset keeps its own connection budget; future
+    /// streams use the new budget. Cache queries and future requests observe the
+    /// new limits. This does not force cache eviction or restart playback.
+    pub fn set_playback_limits(&self, connections: u8, cache_gib: u32) {
+        let mut tuning = self.tuning.write();
+        *tuning = tuning.with_playback_limits(connections, cache_gib);
     }
 
     /// Current tunables.
@@ -885,6 +912,42 @@ mod tests {
         };
         let rec = MediaManager::start_download(&m, req).expect("queued");
         m.cancel_download(&rec.id);
+    }
+
+    #[tokio::test]
+    async fn native_playback_limits_reach_new_assets_and_keep_old_stream_state() {
+        let (old_url, _) = spawn_cdn(payload(4800)).await;
+        let (new_url, _) = spawn_cdn(payload(8100)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let initial = MediaTuning {
+            max_age_days: 17,
+            image_limit: 234_567,
+            notify: false,
+            ..MediaTuning::default()
+        }.with_playback_limits(16, 1);
+        let manager = MediaManager::new(
+            dir.path().join("cache"), dir.path().join("downloads"),
+            &dir.path().join("downloads.json"), initial, Arc::new(NullSink),
+        );
+        manager.set_server(ServerInfo { port: 1, token: "test".into() });
+        assert_eq!(manager.cache_usage().limit, 1 << 30);
+        assert_eq!((manager.tuning().readahead_chunks, manager.tuning().prefetch_connections), (32, 5));
+        let old = manager.open_stream(&old_url, true).await.unwrap();
+        let old_asset = manager.asset(&old.asset_id).unwrap();
+        assert_eq!(old_asset.available_connections_for_test(), 16);
+        manager.set_playback_limits(1, 11);
+        let snapshot = manager.tuning();
+        assert_eq!((snapshot.readahead_chunks, snapshot.prefetch_connections, snapshot.max_age_days, snapshot.image_limit, snapshot.notify),
+                   (4, 1, 17, 234_567, false));
+        assert_eq!(manager.cache_usage().limit, 11 << 30);
+        let repeated = manager.open_stream(&old_url, true).await.unwrap();
+        assert_eq!(repeated, old);
+        assert!(Arc::ptr_eq(&old_asset, &manager.asset(&repeated.asset_id).unwrap()));
+        assert_eq!(old_asset.available_connections_for_test(), 16);
+        let new = manager.open_stream(&new_url, true).await.unwrap();
+        assert_ne!(new.asset_id, old.asset_id);
+        assert_eq!(manager.asset(&new.asset_id).unwrap().available_connections_for_test(), 1);
+        assert_eq!(new.total, 8100);
     }
 
     #[tokio::test]
