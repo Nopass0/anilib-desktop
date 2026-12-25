@@ -148,6 +148,8 @@ jobs:
             ${{ runner.temp }}/AniLibCaptionClient/caption-client.json
             ${{ runner.temp }}/AniLibCaptionClient/settings-client.png
             ${{ runner.temp }}/AniLibCaptionClient/settings-client.json
+            ${{ runner.temp }}/AniLibCaptionClient/settings-reopen-client.png
+            ${{ runner.temp }}/AniLibCaptionClient/settings-reopen-client.json
           if-no-files-found: error
       - name: Capture the independent guest Settings pair
         if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'gpui/playback-limits-4'

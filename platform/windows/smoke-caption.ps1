@@ -279,7 +279,7 @@ function Assert-SettingsPairProof {
     }
 }
 
-function Open-OwnedSettings {
+function Open-OwnedSettings([string]$CaptureKind = 'settings') {
     if ([AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) {
         throw 'AniLib lost focus before the Settings click.'
     }
@@ -315,7 +315,7 @@ function Open-OwnedSettings {
         Save-PairClient $process $hwnd $CaptureClientDirectory $revision
         Assert-SettingsPairProof
     } else {
-        Save-OwnedClient 'settings'
+        Save-OwnedClient $CaptureKind
     }
 }
 
@@ -505,11 +505,67 @@ try {
     Write-Output 'Caption minimize changed native window state'
 
     if ($CaptureClientDirectory) { Open-OwnedSettings }
-    if ($RandomTheme) { Test-RandomThemeShortcut }
+    if ($RandomTheme) {
+        Test-RandomThemeShortcut
+        $preferences = Join-Path $configRoot 'AniLibNative/preferences.json'
+        $expectedTheme = (Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json).theme
+        $expectedHash = (Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash
+    }
     Click-TitleButton 22 'Close'
     Wait-Until { $process.Refresh(); $process.HasExited } 'Close button did not exit AniLib'
     if ($process.ExitCode -ne 0) { throw "AniLib exited with code $($process.ExitCode)" }
     Write-Output 'Caption close exited cleanly'
+
+    if ($RandomTheme) {
+        if ((Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash -cne $expectedHash) {
+            throw 'Closing the first process changed the saved theme preferences.'
+        }
+        # A fresh process must read the selected theme from the same disposable profile.
+        # Keep the independently captured pre-selection frame and use a new trace.
+        Get-Content -LiteralPath $captionTrace | Where-Object { $_.StartsWith('AniLib caption trace: ') } | Select-Object -First 64 | Write-Output
+        Remove-Item -LiteralPath $captionTrace -Force
+        $captionTrace = Join-Path ([IO.Path]::GetTempPath()) ("anilib-theme-reopen-" + [guid]::NewGuid() + ".log")
+        try {
+            $env:ANILIB_CAPTION_DIAGNOSTICS = '1'
+            $env:ANILIB_SETTINGS_CAPTURE_ROUTE = '1'
+            $env:ANILIB_SETTINGS_PAIR_CAPTURE = $null
+            $process = Start-Process -FilePath (Resolve-Path $Executable).Path -RedirectStandardError $captionTrace -PassThru
+        } finally {
+            $env:ANILIB_CAPTION_DIAGNOSTICS = $previousTraceFlag
+            $env:ANILIB_SETTINGS_CAPTURE_ROUTE = $previousCaptureFlag
+            $env:ANILIB_SETTINGS_PAIR_CAPTURE = $previousPairFlag
+        }
+        Wait-Until {
+            $process.Refresh()
+            if ($process.HasExited) { throw 'Reopened AniLib exited before displaying a window.' }
+            (Get-CaptionWindow) -ne [IntPtr]::Zero
+        } 'Reopened AniLib did not report a GPUI caption window.'
+        $hwnd = Get-CaptionWindow
+        [uint32]$reopenedOwner = 0
+        [void][AniLibCaptionSmoke]::GetWindowThreadProcessId($hwnd, [ref]$reopenedOwner)
+        if ($reopenedOwner -ne $process.Id -or -not [AniLibCaptionSmoke]::IsWindowVisible($hwnd) -or
+            [AniLibCaptionSmoke]::GetAncestor($hwnd, 2) -ne $hwnd) {
+            throw 'Reopened window does not belong to the newly launched process.'
+        }
+        Raise-SmokeWindow
+        Start-Sleep -Milliseconds 800
+        $client = [AniLibCaptionSmoke+RECT]::new()
+        if (-not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client)) { throw 'Missing reopened client width.' }
+        $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
+        Activate-FromSearch (Get-TitlePoint ([int]($client.Right / $scale / 2)))
+        Open-OwnedSettings 'settings-reopen'
+        $attested = @(Get-Content -LiteralPath $captionTrace | Where-Object { $_.StartsWith('AniLib capture theme: ') })
+        if ($attested.Count -ne 1 -or $attested[0] -cne "AniLib capture theme: $expectedTheme" -or
+            (Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash -cne $expectedHash) {
+            throw 'Reopened native Settings did not load the selected theme without rewriting preferences.'
+        }
+        Click-TitleButton 22 'Close'
+        Wait-Until { $process.Refresh(); $process.HasExited } 'Reopened Settings did not close cleanly.'
+        if ($process.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash -cne $expectedHash) {
+            throw 'Reopened process failed or changed saved preferences.'
+        }
+        Write-Output 'ANILIB_GPUI_RANDOM_THEME_REOPEN_PASS'
+    }
 } finally {
     [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     if ($priorDpi -ne [IntPtr]::Zero) { [void][AniLibCaptionSmoke]::SetThreadDpiAwarenessContext($priorDpi) }

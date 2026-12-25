@@ -547,6 +547,7 @@ impl WindowState {
                     == Some(std::ffi::OsStr::new("1"))
             {
                 eprintln!("AniLib capture route: settings");
+                eprintln!("AniLib capture theme: {}", self.theme.id);
             }
             cx.notify();
             return;
