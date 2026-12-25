@@ -8,6 +8,7 @@ import { Captions, CheckCircle2, Clapperboard, Download, HardDrive, Keyboard, La
 import { useEffect, useState, type ReactNode } from "react";
 import { CustomThemeEditor, THEMES, ThemeMock } from "../components/ThemePicker";
 import { randomThemeId } from "../lib/themes";
+import { scrollSettingsSection } from "../lib/settings-navigation";
 import { APP_SHORTCUTS } from "../components/GlobalHotkeys";
 import { Segmented, Switch } from "../components/ui";
 import { Slider } from "../components/Slider";
@@ -266,7 +267,7 @@ export default function SettingsPage(): ReactNode {
           ["keys", "Клавиши"],
           ["acc", "Аккаунт"],
         ].map(([id, label]) => (
-          <a key={id} href={`#s-${id}`} onClick={(e) => (e.preventDefault(), document.getElementById(`s-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }))}>
+          <a key={id} href={`#s-${id}`} onClick={(e) => { e.preventDefault(); scrollSettingsSection(e.currentTarget, s.reduceMotion || s.animations === "none"); }}>
             {label}
           </a>
         ))}
