@@ -4,6 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {writeFileSync} from 'node:fs';
 import {selectors, sampleTitlebar, validateSample} from './titlebar-geometry.mjs';
 import {layoutSelectors,sampleSettingsLayout,validateLayout} from './settings-layout-geometry.mjs';
+import {navigationSelectors,sampleNavigation,visibleNavigationPoint,storageArrived,appearanceReturned} from './settings-navigation.mjs';
 
 const origins = new Set(['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost']);
 const sliderLabel = 'Соединения';
@@ -57,7 +58,8 @@ export function readyTarget(entries, port) {
 export function phaseValues(phase) {
   switch (phase) {
     case 'capture':
-    case 'capture-check': return {before: 3, after: 3};
+    case 'capture-check':
+    case 'navigation': return {before: 3, after: 3};
     case 'edit': return {before: 3, after: 7};
     case 'reopen': return {before: 7, after: 7};
     default: throw new Error('use capture, capture-check, edit or reopen');
@@ -198,7 +200,7 @@ async function probe(port, phase, geometryPath, layoutPath) {
   const slider = `input[type="range"][aria-label="${sliderLabel}"]`;
   await inspect(entry, async call => {
     const settingsLink = 'a[aria-label="Настройки"]';
-    if (phase !== 'capture-check') {
+    if (phase !== 'capture-check' && phase !== 'navigation') {
     try {
       await clickElement(call, settingsLink);
     } catch (error) {
@@ -257,6 +259,36 @@ async function probe(port, phase, geometryPath, layoutPath) {
     }
     await until(read, v => sliderMatches(v, after, 1, 12), `connection count ${after}`);
     await until(readIndependent, independentSettingsMatch, 'unchanged independent settings');
+    if (phase === 'navigation') {
+      const sample = () => evalValue(call, `(${sampleNavigation.toString()})(${JSON.stringify(navigationSelectors)})`);
+      const initial = await until(sample, v => v?.scrollTop===0 && !!visibleNavigationPoint(v,'storage'), 'visible storage navigation link at top');
+      const clickVisible = async (value, key) => {
+        const point=visibleNavigationPoint(value,key);
+        assert.ok(point, 'navigation target is not directly visible');
+        for (const type of ['mousePressed','mouseReleased']) {
+          await call('Input.dispatchMouseEvent', {type,...point,button:'left',clickCount:1});
+        }
+      };
+      await clickVisible(initial,'storage');
+      const storage = await until(sample, v => storageArrived(v,initial.scrollTop), 'visible storage heading and slider after actual click');
+      await sleep(250);
+      const settled = await sample();
+      assert.ok(storageArrived(settled,initial.scrollTop) && settled.scrollTop===storage.scrollTop, 'Storage navigation did not settle');
+      const appearanceLinkVisible = !!visibleNavigationPoint(settled,'appearance');
+      // Record whether the sticky navigation is genuinely usable. Do not
+      // synthesize a scroll or reposition the viewport before clicking it.
+      assert.ok(appearanceLinkVisible, 'Appearance navigation link is not visible after Storage click');
+      await clickVisible(settled,'appearance');
+      const returned = await until(sample, v => appearanceReturned(v,settled.scrollTop), 'visible Appearance heading after actual click');
+      await sleep(250);
+      const final = await sample();
+      assert.ok(appearanceReturned(final,settled.scrollTop) && final.scrollTop===returned.scrollTop, 'Appearance navigation did not settle');
+      await until(read, v => sliderMatches(v, after, 1, 12), 'unchanged connections after navigation');
+      await until(readIndependent, independentSettingsMatch, 'unchanged independent settings after navigation');
+      writeFileSync(geometryPath, JSON.stringify({schema:1,initialScroll:initial.scrollTop,
+        storageScroll:settled.scrollTop,appearanceScroll:final.scrollTop,
+        storageHeadingVisible:true,storageSliderVisible:true,appearanceLinkVisible,appearanceHeadingVisible:true}), {flag:'wx'});
+    }
     if (phase === 'capture' || phase === 'capture-check') {
       if (phase === 'capture') {
         // Fresh isolated route only; do not scroll/edit the post-capture check.
@@ -306,7 +338,7 @@ async function probe(port, phase, geometryPath, layoutPath) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const phase = process.argv[3];
   const capture = phase === 'capture' || phase === 'capture-check';
-  assert.equal(process.argv.length, capture ? 6 : 4,
-    'usage: node probe.mjs PORT capture|capture-check TITLEBAR_SAMPLE SETTINGS_LAYOUT_SAMPLE or edit|reopen');
+  assert.equal(process.argv.length, capture ? 6 : phase==='navigation' ? 5 : 4,
+    'usage: node probe.mjs PORT capture|capture-check TITLEBAR_SAMPLE SETTINGS_LAYOUT_SAMPLE or navigation NAVIGATION_RECEIPT or edit|reopen');
   await probe(Number(process.argv[2]), phase, process.argv[4], process.argv[5]);
 }

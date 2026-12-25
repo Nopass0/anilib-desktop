@@ -207,3 +207,48 @@ test('Settings DOM sampler requires unique visible nodes and top scroll; exports
     for(const m of ['scroll','missing','duplicate','hidden']) {mode=m;assert.equal(sampleSettingsLayout(layoutSelectors),null);}
   } finally {delete globalThis.document;delete globalThis.window;delete globalThis.getComputedStyle;}
 });
+
+import {visibleNavigationPoint,storageArrived,appearanceReturned} from './settings-navigation.mjs';
+test('navigation requires a visible hit point and a real scroll change, not just a rendered box',()=>{
+  const pre={scrollTop:0,scrollLeft:0,storage:{x:44,y:52},appearance:{x:9,y:11}};
+  assert.deepEqual(visibleNavigationPoint(pre,'storage'),{x:44,y:52});
+  assert.equal(visibleNavigationPoint({...pre,scrollLeft:4},'storage'),null);
+  assert.equal(visibleNavigationPoint({...pre,storage:null},'storage'),null);
+  assert.equal(visibleNavigationPoint({...pre,storage:{x:NaN,y:4}},'storage'),null);
+  assert.equal(visibleNavigationPoint(pre,'arbitrary'),null);
+  const storage={...pre,scrollTop:1200,storageHeading:true,storageSlider:true};
+  assert.equal(storageArrived(storage,0),true);
+  for (const patch of [{scrollTop:0},{scrollLeft:3},{storageHeading:false},{storageSlider:false},{storageSlider:'true'}])
+    assert.equal(storageArrived({...storage,...patch},0),false);
+  assert.equal(appearanceReturned({...pre,scrollTop:22,appearanceHeading:true},1200),true);
+  assert.equal(appearanceReturned({...pre,scrollTop:1200,appearanceHeading:true},1200),false);
+  assert.deepEqual(phaseValues('navigation'),{before:3,after:3});
+});
+
+import {navigationSelectors,sampleNavigation} from './settings-navigation.mjs';
+test('navigation sampler rejects covered targets and exports no DOM text',()=>{
+  const old={document:globalThis.document,window:globalThis.window,location:globalThis.location,getComputedStyle:globalThis.getComputedStyle};
+  const rect=(x,y,w,h)=>({left:x,top:y,right:x+w,bottom:y+h,width:w,height:h});
+  const node=(r,textContent='')=>({getBoundingClientRect:()=>r,textContent,contains(el){return el===this;}});
+  const page=Object.assign(node(rect(10,10,310,300)),{clientLeft:0,clientTop:0,clientWidth:310,clientHeight:300,scrollTop:0,scrollLeft:0,contains:()=>true});
+  const nodes={page,nav:node(rect(15,15,300,35)),storage:node(rect(20,20,80,24),'Хранилище'),appearance:node(rect(105,20,80,24),'Оформление'),
+    storageHeading:node(rect(20,80,200,24),'Хранилище и уведомления'),storageSlider:node(rect(20,120,140,20)),appearanceHeading:node(rect(20,160,140,20),'Оформление (40 тем)')};
+  nodes.nav.contains=e=>[nodes.storage,nodes.appearance].includes(e);
+  let covered=false;
+  try {
+    globalThis.window={innerWidth:320,innerHeight:310};globalThis.location={hash:'#/settings'};
+    globalThis.getComputedStyle=()=>({visibility:'visible'});
+    globalThis.document={querySelector:()=>null,querySelectorAll:selector=>{
+      const key=Object.keys(navigationSelectors).find(k=>navigationSelectors[k]===selector);
+      return key?[nodes[key]]:[];
+    },elementFromPoint:(x,y)=>{
+      if(covered && y>70 && y<110)return nodes.nav;
+      return Object.values(nodes).find(e=>e!==page && e!==nodes.nav && (()=>{const r=e.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom;})());
+    }};
+    const a=sampleNavigation(navigationSelectors);
+    assert.deepEqual(a,{scrollTop:0,scrollLeft:0,storage:{x:60,y:32},appearance:{x:145,y:32},storageHeading:true,storageSlider:true,appearanceHeading:true});
+    covered=true;assert.equal(sampleNavigation(navigationSelectors).storageHeading,false);
+    nodes.storage.textContent='wrong';assert.equal(sampleNavigation(navigationSelectors).storage,null);
+    globalThis.location.hash='#/settings-other';assert.equal(sampleNavigation(navigationSelectors),null);
+  } finally {for(const [key,value] of Object.entries(old)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
+});

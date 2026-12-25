@@ -167,6 +167,8 @@ function Run-Phase([string]$Phase, [string]$ConfigPath, [string]$ExpectedDirecto
       if ($LASTEXITCODE -ne 0) { throw 'Native titlebar geometry receipt failed.' }
       & node (Join-Path $PSScriptRoot 'settings-layout-geometry.mjs') $beforeLayout $afterLayout $captureDir $revision
       if ($LASTEXITCODE -ne 0) { throw 'Native Settings layout geometry receipt failed.' }
+      & node $probe $portArg 'navigation' (Join-Path $captureDir 'settings-navigation.json')
+      if ($LASTEXITCODE -ne 0) { throw 'Native Settings navigation receipt failed.' }
     }
     if ($Phase -eq 'edit') {
       # The frontend renders optimistically and debounces its backend write.
