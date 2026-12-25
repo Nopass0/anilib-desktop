@@ -1,4 +1,4 @@
-//! Numeric Settings content paint bounds for the opt-in debug Windows pair.
+//! Numeric Settings content paint bounds for separate opt-in debug Windows fixtures.
 //! Do not add a layout node, register a hitbox, paint a shape, or request a
 //! frame. The original element owns each of those operations.
 
@@ -35,14 +35,18 @@ pub(super) struct Frame {
     bounds: BTreeMap<&'static str, Rect>,
     invalid: bool,
     scroll: ScrollHandle,
+    random_filter: Option<bool>,
 }
 pub(super) type Session = Option<Rc<RefCell<Frame>>>;
 
-pub(super) fn begin(ready: bool, scroll: &ScrollHandle) -> Session {
-    (ready && std::env::var_os("ANILIB_SETTINGS_PAIR_CAPTURE").as_deref()
-        == Some(std::ffi::OsStr::new("1")))
+pub(super) fn begin(ready: bool, random_filter: Option<bool>, scroll: &ScrollHandle) -> Session {
+    let pair = std::env::var_os("ANILIB_SETTINGS_PAIR_CAPTURE").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    let random_filter = if !pair && std::env::var_os("ANILIB_RANDOM_THEME_CAPTURE").as_deref()
+        == Some(std::ffi::OsStr::new("1")) { random_filter } else { None };
+    ((ready && pair) || random_filter.is_some())
         .then(|| Rc::new(RefCell::new(Frame {
-            bounds: BTreeMap::new(), invalid: false, scroll: scroll.clone(),
+            bounds: BTreeMap::new(), invalid: false, scroll: scroll.clone(), random_filter,
         })))
 }
 
@@ -50,6 +54,10 @@ impl Frame {
     fn record(&mut self, key: &'static str, rect: Rect, window: &Window) {
         // The shell paints after the existing rail and page children. Its
         // sentinel verifies every selected real element appeared once.
+        if let Some(filtered) = self.random_filter {
+            self.record_random(key, rect, window, filtered);
+            return;
+        }
         if key == "complete" {
             let viewport = window.viewport_size();
             let width: f32 = viewport.width.into();
@@ -78,14 +86,38 @@ impl Frame {
             self.invalid = true;
         }
     }
+
+    fn record_random(&mut self, key: &'static str, rect: Rect, window: &Window, filtered: bool) {
+        // The separate disposable fixture measures actual filter/button
+        // positions; no input, layout node, redraw or live user data.
+        if key == "complete" {
+            let clip = Rect::new(self.scroll.bounds());
+            let viewport = window.viewport_size();
+            let width: f32 = viewport.width.into();
+            let height: f32 = viewport.height.into();
+            if !self.invalid && self.bounds.contains_key("themeFilter") && rect.valid() && clip.valid()
+                && width.is_finite() && height.is_finite() {
+                eprintln!("AniLib random theme geometry: {}", serde_json::json!({
+                    "viewport": [width, height], "pageClip": clip, "filtered": filtered,
+                    "bounds": self.bounds,
+                }));
+            }
+        } else if !rect.valid() || self.bounds.insert(key, rect).is_some() {
+            self.invalid = true;
+        }
+    }
 }
 
 pub(super) fn measure<E: Element>(session: &Session, key: Option<&'static str>, inner: E) -> AnyElement {
     if let (Some(frame), Some(key)) = (session, key) {
-        Measured { frame: frame.clone(), key, inner }.into_any()
-    } else {
-        inner.into_any()
+        let selected = if frame.borrow().random_filter.is_some() {
+            matches!(key, "themeFilter" | "randomTheme" | "complete")
+        } else {
+            key != "randomTheme"
+        };
+        if selected { return Measured { frame: frame.clone(), key, inner }.into_any(); }
     }
+    inner.into_any()
 }
 
 struct Measured<E> {

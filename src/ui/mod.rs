@@ -748,7 +748,12 @@ impl Render for WindowState {
         self.trace_settings_pair(cx);
         #[cfg(all(windows, debug_assertions))]
         let layout = settings_layout_geometry::begin(
-            self.settings_pair_attestation == Some(true), &self.settings_scroll);
+            self.settings_pair_attestation == Some(true),
+            (matches!(self.history.current(), Route::Static(Section::Settings))
+                && matches!(self.content, Content::Static)
+                && !self.quick_themes && self.title_menu.is_none())
+                .then(|| self.theme_search.eq_ignore_ascii_case("aurora")),
+            &self.settings_scroll);
         #[cfg(not(all(windows, debug_assertions)))]
         let layout = ();
         let page = self.page(window, cx, &layout);

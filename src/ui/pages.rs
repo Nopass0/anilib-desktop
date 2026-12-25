@@ -430,14 +430,15 @@ impl WindowState {
                                     layout_measured!(_layout, match i { 0 => Some("firstTile"), 1 => Some("secondTile"), _ => None },
                                         self.theme_card(t, tile_width, cx, _layout, Some(i)))))))))
                         .child(row("Случайная тема", "Ctrl+Shift+T — переключить на случайную тему.",
-                            text_button("random-theme", "Мне повезёт", p)
-                                .on_click(cx.listener(|s, _, _, cx| s.select_random_theme(cx)))
-                                .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
-                                    if !e.is_held && matches!(e.keystroke.key.as_str(), "enter" | "space" | " ") {
-                                        cx.stop_propagation();
-                                        s.select_random_theme(cx);
-                                    }
-                                })).into_any_element()))
+                            layout_measured!(_layout, Some("randomTheme"),
+                                text_button("random-theme", "Мне повезёт", p)
+                                    .on_click(cx.listener(|s, _, _, cx| s.select_random_theme(cx)))
+                                    .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                                        if !e.is_held && matches!(e.keystroke.key.as_str(), "enter" | "space" | " ") {
+                                            cx.stop_propagation();
+                                            s.select_random_theme(cx);
+                                        }
+                                    }))).into_any_element()))
                         .when(!self.preferences.available() || self.theme_write_failed, |d| d.child(
                             div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
                                 "Не удалось сохранить настройки. Выбор действует в этой сессии."))),

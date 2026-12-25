@@ -370,6 +370,92 @@ function Test-RandomThemeShortcut {
     Write-Output 'ANILIB_GPUI_RANDOM_THEME_SHORTCUT_PASS'
 }
 
+# The random-theme fixture is separate from the fixed parity capture.
+# Translate only the actual debug paint bounds of our own Settings controls.
+function Get-RandomThemePoint([ValidateSet('themeFilter', 'randomTheme')][string]$Kind, [bool]$Filtered) {
+    $prefix = 'AniLib random theme geometry: '
+    $line = Get-Content -LiteralPath $captionTrace -Tail 512 |
+        Where-Object { $_.StartsWith($prefix) } | Select-Object -Last 1
+    if (-not $line) { return $null }
+    try { $geometry = $line.Substring($prefix.Length) | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
+    if ($geometry.filtered -ne $Filtered) { return $null }
+    $rect = $geometry.bounds.$Kind
+    $clip = $geometry.pageClip
+    if (-not $rect -or -not $clip -or $geometry.viewport.Count -ne 2) { return $null }
+    $client = [AniLibCaptionSmoke+RECT]::new()
+    $origin = [AniLibCaptionSmoke+POINT]::new()
+    if ([AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd -or
+        -not [AniLibCaptionSmoke]::GetClientRect($hwnd, [ref]$client) -or
+        -not [AniLibCaptionSmoke]::ClientToScreen($hwnd, [ref]$origin)) {
+        throw 'Missing owned Settings client geometry.'
+    }
+    $scale = [AniLibCaptionSmoke]::GetDpiForWindow($hwnd) / 96.0
+    foreach ($value in @($rect.x, $rect.y, $rect.width, $rect.height, $clip.x, $clip.y, $clip.width,
+                         $clip.height, $geometry.viewport[0], $geometry.viewport[1], $scale)) {
+        if (-not [double]::IsFinite([double]$value)) { throw 'Invalid random-theme geometry.' }
+    }
+    if ($scale -le 0 -or $rect.width -le 0 -or $rect.height -le 0 -or
+        [Math]::Abs($geometry.viewport[0] * $scale - $client.Right) -gt 2 -or
+        [Math]::Abs($geometry.viewport[1] * $scale - $client.Bottom) -gt 2) {
+        throw 'Random-theme geometry does not match the owned client.'
+    }
+    if ($rect.x -lt $clip.x -or $rect.y -lt $clip.y -or
+        $rect.x + $rect.width -gt $clip.x + $clip.width -or
+        $rect.y + $rect.height -gt $clip.y + $clip.height -or
+        $rect.x -lt 0 -or $rect.y -lt 0 -or
+        ($rect.x + $rect.width) * $scale -gt $client.Right -or
+        ($rect.y + $rect.height) * $scale -gt $client.Bottom) { return $null }
+    $point = [AniLibCaptionSmoke+POINT]::new()
+    $point.X = $origin.X + [int][Math]::Round(($rect.x + $rect.width / 2) * $scale)
+    $point.Y = $origin.Y + [int][Math]::Round(($rect.y + $rect.height / 2) * $scale)
+    return $point
+}
+
+function Click-RandomThemeControl([string]$Kind, [bool]$Filtered) {
+    Wait-Until { $null -ne (Get-RandomThemePoint $Kind $Filtered) } "Settings control $Kind is not visibly measured."
+    $point = Get-RandomThemePoint $Kind $Filtered
+    if ($null -eq $point) { throw 'Measured control disappeared before click.' }
+    Move-ToTarget $point "Random theme $Kind"
+    $confirmed = Get-RandomThemePoint $Kind $Filtered
+    if ($null -eq $confirmed -or $confirmed.X -ne $point.X -or $confirmed.Y -ne $point.Y -or
+        [AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) { throw 'Measured control or foreground changed before click.' }
+    [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    try { Start-Sleep -Milliseconds 90 } finally {
+        [AniLibCaptionSmoke]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    }
+}
+
+function Test-RandomThemeButton {
+    $preferences = Join-Path $configRoot 'AniLibNative/preferences.json'
+    $before = Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json
+    $registry = Get-Content -LiteralPath (Join-Path $workspace 'src/ui/theme_presets.rs') -Raw
+    $ids = @([regex]::Matches($registry, 'theme!\("([a-z0-9_]+)"') | ForEach-Object { $_.Groups[1].Value })
+    if ($ids.Count -ne 40 -or $ids -cnotcontains $before.theme) { throw 'Unexpected theme before button.' }
+    Click-RandomThemeControl 'themeFilter' $false
+    # Actual ASCII key presses reduce the grid to one known theme; do not
+    # inject application state or use clipboard/profile writes.
+    foreach ($key in @(0x41,0x55,0x52,0x4F,0x52,0x41)) {
+        [AniLibCaptionSmoke]::keybd_event($key,0,0,[UIntPtr]::Zero)
+        try { Start-Sleep -Milliseconds 45 } finally {
+            [AniLibCaptionSmoke]::keybd_event($key,0,2,[UIntPtr]::Zero)
+        }
+        Start-Sleep -Milliseconds 45
+    }
+    Click-RandomThemeControl 'randomTheme' $true
+    Wait-Until {
+        try {
+            $observed = Get-Content -LiteralPath $preferences -Raw -ErrorAction Stop | ConvertFrom-Json
+            $observed.theme -cne $before.theme -and $ids -ccontains $observed.theme
+        } catch { $false }
+    } 'Native random-theme button did not save a different registered theme.'
+    $after = Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json
+    if ($after.version -ne $before.version -or $after.reduce_motion -ne $before.reduce_motion -or
+        [AniLibCaptionSmoke]::GetForegroundWindow() -ne $hwnd) {
+        throw 'Random-theme button changed unrelated preferences or lost foreground.'
+    }
+    Write-Output 'ANILIB_GPUI_RANDOM_THEME_BUTTON_PASS'
+}
+
 function Click-TitleButton([int]$Inset, [string]$Label) {
     Move-ToTarget (Get-TitlePoint $Inset -FromRight) $Label
     [AniLibCaptionSmoke]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -381,16 +467,19 @@ $captionTrace = Join-Path ([System.IO.Path]::GetTempPath()) ("anilib-caption-" +
 $previousTraceFlag = $env:ANILIB_CAPTION_DIAGNOSTICS
 $previousCaptureFlag = $env:ANILIB_SETTINGS_CAPTURE_ROUTE
 $previousPairFlag = $env:ANILIB_SETTINGS_PAIR_CAPTURE
+$previousRandomThemeFlag = $env:ANILIB_RANDOM_THEME_CAPTURE
 $process = $null
 try {
     $env:ANILIB_CAPTION_DIAGNOSTICS = '1'
     $env:ANILIB_SETTINGS_CAPTURE_ROUTE = if ($CaptureClientDirectory) { '1' } else { $null }
     $env:ANILIB_SETTINGS_PAIR_CAPTURE = if ($SettingsPair) { '1' } else { $null }
+    $env:ANILIB_RANDOM_THEME_CAPTURE = if ($RandomTheme) { '1' } else { $null }
     $process = Start-Process -FilePath (Resolve-Path $Executable).Path -RedirectStandardError $captionTrace -PassThru
 } finally {
     $env:ANILIB_CAPTION_DIAGNOSTICS = $previousTraceFlag
     $env:ANILIB_SETTINGS_CAPTURE_ROUTE = $previousCaptureFlag
     $env:ANILIB_SETTINGS_PAIR_CAPTURE = $previousPairFlag
+    $env:ANILIB_RANDOM_THEME_CAPTURE = $previousRandomThemeFlag
     if ($null -eq $process -and (Test-Path -LiteralPath $captionTrace)) {
         Remove-Item -LiteralPath $captionTrace -Force
     }
@@ -507,6 +596,7 @@ try {
     if ($CaptureClientDirectory) { Open-OwnedSettings }
     if ($RandomTheme) {
         Test-RandomThemeShortcut
+        Test-RandomThemeButton
         $preferences = Join-Path $configRoot 'AniLibNative/preferences.json'
         $expectedTheme = (Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json).theme
         $expectedHash = (Get-FileHash -LiteralPath $preferences -Algorithm SHA256).Hash
