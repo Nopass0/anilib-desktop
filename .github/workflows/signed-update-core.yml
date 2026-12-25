@@ -1,0 +1,70 @@
+name: Verify AniLib update core
+on:
+  push:
+    branches: [feat/anilib-signed-updater-core]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --all-features --manifest-path updater-core/Cargo.toml
+      - run: cargo test --locked --manifest-path updater-core/Cargo.toml
+
+  native-offline-notice:
+    # Only the existing trusted preview branch; never run this on forks, main,
+    # a user PC, or a self-hosted machine. It cannot publish or install.
+    if: github.ref == 'refs/heads/feat/anilib-signed-updater-core'
+    runs-on: windows-2022
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate fixture and build bundled offline assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx --no-install tsc --project offline-notice/tsconfig.json --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx --no-install vitest run offline-notice/entry.test.tsx src/components/UpdateNoticeView.test.tsx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test ci/offline-notice/probe-webview.node-checks.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx --no-install vite build --config offline-notice/vite.config.mjs --outDir ci/offline-notice/native-window/fixture-dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item ci/offline-notice/native-window/fixture-dist/offline-notice.fixture.html ci/offline-notice/native-window/fixture-dist/index.html
+          New-Item -ItemType Directory -Path ci/offline-notice/native-window/icons | Out-Null
+          Copy-Item src-tauri/icons/icon.ico,src-tauri/icons/icon.png ci/offline-notice/native-window/icons
+      - name: Build isolated executable without installing or bundling
+        shell: pwsh
+        run: |
+          $manifest = 'ci/offline-notice/native-window/Cargo.toml'
+          Copy-Item src-tauri/Cargo.lock ci/offline-notice/native-window/Cargo.lock
+          cargo metadata --manifest-path $manifest --filter-platform x86_64-pc-windows-msvc --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/offline-notice/verify-lock.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path $manifest --locked --target-dir ci/offline-notice/native-target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test the running Windows WebView2 fixture
+        shell: pwsh
+        run: |
+          ci/offline-notice/run-fixture.ps1 -Executable ci/offline-notice/native-target/debug/anilib-offline-notice-proof.exe -Probe ci/offline-notice/probe-webview.mjs
