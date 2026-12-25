@@ -98,3 +98,38 @@ it("can show a read-only notice while an ordinary settings request is already in
   expect(invoke.mock.calls.filter(([command]) => command === "settings_set")).toHaveLength(1);
   expect(invoke.mock.calls.filter(([command]) => String(command).includes("update"))).toEqual([]);
 });
+
+it("preserves the focused ordinary control while display-only versions change and clear", async () => {
+  let setNotice: (notice: unknown) => void = () => { throw new Error("fixture not mounted"); };
+  function Fixture() {
+    const [notice, update] = useState<unknown>(undefined);
+    setNotice = update;
+    return <SettingsPage updateNotice={notice} />;
+  }
+
+  renderApp(<Fixture />, { route: "/settings" });
+  const cache = await screen.findByRole("slider", { name: "Лимит кэша" });
+  cache.focus();
+  expect(cache).toHaveFocus();
+  const before = invoke.mock.calls.filter(([command]) => command === "settings_set").length;
+  for (const [notice, visibleVersion] of [
+    [fixture.available, "1.1.0"],
+    [{ channel: "stable", version: "1.2.0" }, "1.2.0"],
+    [fixture.unavailable, undefined],
+    [fixture.available, "1.1.0"],
+    [undefined, undefined],
+  ] as const) {
+    await act(async () => { setNotice(notice); });
+    expect(screen.getByRole("slider", { name: "Лимит кэша" })).toBe(cache);
+    expect(cache).toHaveFocus();
+    if (visibleVersion) {
+      const view = screen.getByRole("status", { name: "Версия AniLib" });
+      expect(within(view).getByText(`Доступна версия ${visibleVersion}`)).toBeInTheDocument();
+      expect(view.querySelector("a,button,form,input,textarea,select,[tabindex]")).toBeNull();
+    } else {
+      expect(screen.queryByRole("status", { name: "Версия AniLib" })).not.toBeInTheDocument();
+    }
+  }
+  expect(invoke.mock.calls.filter(([command]) => command === "settings_set")).toHaveLength(before);
+  expect(invoke.mock.calls.filter(([command]) => String(command).includes("update"))).toEqual([]);
+});
