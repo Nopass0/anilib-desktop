@@ -200,7 +200,7 @@ function Activate-FromSearch($Point) {
     Write-Output 'Confirmed foreground AniLib and client-side search'
 }
 
-function Save-OwnedClient([ValidateSet("caption", "settings")][string]$Kind) {
+function Save-OwnedClient([ValidateSet("caption", "settings", "settings-reopen")][string]$Kind) {
     $client = [AniLibCaptionSmoke+RECT]::new()
     $point = [AniLibCaptionSmoke+POINT]::new()
     [uint32]$owner = 0
