@@ -62,6 +62,70 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    /// The real public adapter must reject a missing trust key before transport,
+    /// retain the local record, and isolate the two installed products.
+    #[test]
+    fn disabled_public_poll_is_local_and_does_not_share_channel_cooldowns() {
+        use crate::Channel;
+        use semver::Version;
+
+        let stable = InstallState::new(Channel::Stable, Version::new(1, 2, 3), 8).unwrap();
+        let experimental = InstallState::new(
+            Channel::Experimental,
+            Version::parse("1.2.3-experimental.4").unwrap(),
+            14,
+        ).unwrap();
+        let stable_bytes = serde_json::to_vec(&stable).unwrap();
+        let experimental_bytes = serde_json::to_vec(&experimental).unwrap();
+        let stable_trust = Trust {
+            channel: Channel::Stable,
+            asset_name: Channel::Stable.windows_asset_name(),
+            public_key: None,
+        };
+        let experimental_trust = Trust {
+            channel: Channel::Experimental,
+            asset_name: Channel::Experimental.windows_asset_name(),
+            public_key: None,
+        };
+        let mut stable_schedule = CheckSchedule::default();
+        let mut experimental_schedule = CheckSchedule::default();
+
+        assert!(matches!(
+            stable_schedule.poll(stable_trust, &stable),
+            Poll::Checked(Err(Error::Policy(crate::discovery::Error::Disabled)))
+        ));
+        assert!(matches!(
+            experimental_schedule.poll(experimental_trust, &experimental),
+            Poll::Checked(Err(Error::Policy(crate::discovery::Error::Disabled)))
+        ));
+
+        // Deterministic observation deals with the stored completion instants,
+        // not OS scheduling or a timing tolerance around elapsed wall time.
+        for (schedule, trust, installed) in [
+            (&mut stable_schedule, stable_trust, &stable),
+            (&mut experimental_schedule, experimental_trust, &experimental),
+        ] {
+            let (completed, delay) = schedule.last.unwrap();
+            assert_eq!(delay, MIN_INTERVAL);
+            let immediately_before = completed + delay - Duration::from_nanos(1);
+            assert!(matches!(
+                schedule.poll_with(|| immediately_before, || panic!("transport in cooldown")),
+                Poll::Deferred(remaining) if remaining == Duration::from_nanos(1)
+            ));
+            assert_eq!(schedule.last, Some((completed, delay)));
+            // Exercise the real production discovery adapter at the allowed
+            // boundary; no synthetic signing key or network is used.
+            let exactly_at = completed + delay;
+            assert!(matches!(
+                schedule.poll_with(|| exactly_at, || check_for_update(trust, installed)),
+                Poll::Checked(Err(Error::Policy(crate::discovery::Error::Disabled)))
+            ));
+            assert_eq!(schedule.last, Some((exactly_at, MIN_INTERVAL)));
+        }
+        assert_eq!(serde_json::to_vec(&stable).unwrap(), stable_bytes);
+        assert_eq!(serde_json::to_vec(&experimental).unwrap(), experimental_bytes);
+    }
+
     #[test]
     fn ordinary_checks_wait_from_completion_and_never_run_during_cooldown() {
         let start = Instant::now();
