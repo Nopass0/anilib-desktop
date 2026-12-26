@@ -283,11 +283,37 @@ async function probe(port, phase, geometryPath, layoutPath) {
       await sleep(250);
       const final = await sample();
       assert.ok(appearanceReturned(final,settled.scrollTop) && final.scrollTop===returned.scrollTop, 'Appearance navigation did not settle');
+      // Real keyboard path: the mouse leaves focus on the navigation link.
+      // Tab through the same navigation row, then Enter moves focus to the
+      // selected section heading and Tab continues into its first control.
+      const focused = selector => evalValue(call, `(() => {
+        const nodes=document.querySelectorAll(${JSON.stringify(selector)});
+        return nodes.length===1 && document.activeElement===nodes[0];
+      })()`);
+      const key = async (key, windowsVirtualKeyCode) => {
+        for (const type of ['rawKeyDown','keyUp']) {
+          await call('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode});
+        }
+      };
+      await until(() => focused(navigationSelectors.appearance), Boolean, 'mouse focus stays on Appearance link');
+      for (const id of ['ui','play','subs','clips','parallax','store']) {
+        await key('Tab',9);
+        await until(() => focused(`${navigationSelectors.nav} > a[href="#s-${id}"]`), Boolean, 'keyboard navigation link '+id);
+      }
+      await key('Enter',13);
+      const keyboardStorage = await until(sample, v => storageArrived(v,final.scrollTop), 'keyboard Storage heading and slider visible');
+      await until(() => focused(navigationSelectors.storageHeading), Boolean, 'keyboard focus on Storage heading');
+      await key('Tab',9);
+      await until(() => focused(navigationSelectors.storageSlider), Boolean, 'keyboard Tab reaches first Storage control');
+      const afterTab = await until(sample, v => storageArrived(v,final.scrollTop) && !!visibleNavigationPoint(v,'appearance'), 'visible Appearance after keyboard Tab');
+      await clickVisible(afterTab,'appearance');
+      await until(sample, v => appearanceReturned(v,afterTab.scrollTop), 'return after keyboard navigation');
       await until(read, v => sliderMatches(v, after, 1, 12), 'unchanged connections after navigation');
       await until(readIndependent, independentSettingsMatch, 'unchanged independent settings after navigation');
       writeFileSync(geometryPath, JSON.stringify({schema:1,initialScroll:initial.scrollTop,
         storageScroll:settled.scrollTop,appearanceScroll:final.scrollTop,
-        storageHeadingVisible:true,storageSliderVisible:true,appearanceLinkVisible,appearanceHeadingVisible:true}), {flag:'wx'});
+        storageHeadingVisible:true,storageSliderVisible:true,appearanceLinkVisible,appearanceHeadingVisible:true,
+        keyboardStorageScroll:keyboardStorage.scrollTop,keyboardHeadingFocused:true,keyboardTabFocused:true}), {flag:'wx'});
     }
     if (phase === 'capture' || phase === 'capture-check') {
       if (phase === 'capture') {

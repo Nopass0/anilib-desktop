@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../lib/types";
 import { DEFAULT_SETTINGS, SettingsProvider } from "../state/settings";
@@ -56,6 +57,29 @@ describe("connection preference in stable Settings", () => {
     await waitFor(() => expect(writes()).toEqual([
       ["settings_set", { settings: { ...DEFAULT_SETTINGS, theme: "warm", connections: 7 } }],
     ]));
+  });
+
+  it("starts keyboard navigation inside the selected Settings card without saving", async () => {
+    invoke.mockImplementation((command: string) => command === "settings_get"
+      ? Promise.resolve({ ...DEFAULT_SETTINGS })
+      : Promise.resolve(null));
+    await act(async () => { renderSettings(); });
+    const user = userEvent.setup();
+    const nav = screen.getByRole("navigation", { name: "Разделы настроек" });
+    const link = screen.getByRole("link", { name: "Хранилище" });
+    const anchor = document.getElementById("s-store")!;
+    const scroll = vi.fn();
+    Object.defineProperty(anchor, "scrollIntoView", { value: scroll });
+    vi.spyOn(nav, "getBoundingClientRect").mockReturnValue({ height: 64 } as DOMRect);
+    link.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("heading", { name: "Хранилище и уведомления" })).toHaveFocus();
+    expect(scroll).toHaveBeenLastCalledWith({ behavior: "auto", block: "start" });
+    await user.tab();
+    expect(screen.getByRole("slider", { name: "Автоочистка" })).toHaveFocus();
+    await user.click(link);
+    expect(link).toHaveFocus();
+    expect(writes()).toEqual([]);
   });
 
   it("shows the Rust default without writing when IPC does not load settings", async () => {

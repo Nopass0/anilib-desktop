@@ -267,7 +267,7 @@ export default function SettingsPage(): ReactNode {
           ["keys", "Клавиши"],
           ["acc", "Аккаунт"],
         ].map(([id, label]) => (
-          <a key={id} href={`#s-${id}`} onClick={(e) => { e.preventDefault(); scrollSettingsSection(e.currentTarget, s.reduceMotion || s.animations === "none"); }}>
+          <a key={id} href={`#s-${id}`} onClick={(e) => { e.preventDefault(); scrollSettingsSection(e.currentTarget, s.reduceMotion || s.animations === "none", e.detail === 0); }}>
             {label}
           </a>
         ))}

@@ -35,3 +35,35 @@ describe("Settings section navigation", () => {
     expect(anchor.style.scrollMarginTop).toBe("");
   });
 });
+
+describe("Settings keyboard section navigation", () => {
+  it("moves focus to the section heading on keyboard activation, without adding a tab stop", () => {
+    document.body.innerHTML = '<div class="settings"><nav class="settings-nav"><a href="#s-store">Хранилище</a></nav><div id="s-store"></div><section><h2>Хранилище</h2><button>Очистить кэш</button></section></div>';
+    const link = document.querySelector("a")!;
+    const anchor = document.getElementById("s-store")!;
+    const heading = document.querySelector("h2")!;
+    const scroll = vi.fn();
+    Object.defineProperty(anchor, "scrollIntoView", { value: scroll });
+    vi.spyOn(document.querySelector("nav")!, "getBoundingClientRect").mockReturnValue({height: 64} as DOMRect);
+    link.focus();
+    scrollSettingsSection(link, false, true);
+    expect(heading).toHaveFocus();
+    expect(heading.tabIndex).toBe(-1);
+    expect(scroll).toHaveBeenLastCalledWith({behavior: "auto", block: "start"});
+    link.focus();
+    scrollSettingsSection(link, false, false);
+    expect(link).toHaveFocus();
+    expect(scroll).toHaveBeenLastCalledWith({behavior: "smooth", block: "start"});
+  });
+
+  it("does not focus an unrelated heading outside the Settings card", () => {
+    document.body.innerHTML = '<div class="settings"><nav class="settings-nav"><a href="#s-store">Хранилище</a></nav><div id="s-store"></div><div><h2>Unrelated</h2></div></div>';
+    const link = document.querySelector("a")!;
+    const anchor = document.getElementById("s-store")!;
+    Object.defineProperty(anchor, "scrollIntoView", {value: vi.fn()});
+    vi.spyOn(document.querySelector("nav")!, "getBoundingClientRect").mockReturnValue({height: 64} as DOMRect);
+    link.focus();
+    scrollSettingsSection(link, false, true);
+    expect(link).toHaveFocus();
+  });
+});
