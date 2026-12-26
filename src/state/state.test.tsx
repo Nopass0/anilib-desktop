@@ -42,6 +42,26 @@ describe("settings", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("settings_set", { settings: expect.objectContaining({ theme: "eyecare", waves: false }) }));
   });
 
+  it("uses the Rust connection default while settings load and honors the saved override", async () => {
+    invoke.mockClear();
+    let finish!: (value: typeof DEFAULT_SETTINGS) => void;
+    const pending = new Promise<typeof DEFAULT_SETTINGS>((resolve) => { finish = resolve; });
+    invoke.mockImplementation((cmd: string) => cmd === "settings_get" ? pending : Promise.resolve(null));
+
+    function ConnectionProbe() {
+      const { settings, ready } = useSettings();
+      return <output aria-label="playback connection limit">{settings.connections}/{String(ready)}</output>;
+    }
+
+    render(<SettingsProvider><ConnectionProbe /></SettingsProvider>);
+    // src-tauri/src/settings.rs: Settings::default().connections
+    expect(screen.getByLabelText("playback connection limit")).toHaveTextContent("8/false");
+
+    await act(async () => finish({ ...DEFAULT_SETTINGS, connections: 3 }));
+    expect(screen.getByLabelText("playback connection limit")).toHaveTextContent("3/true");
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "settings_set")).toBe(false);
+  });
+
   it("loads settings from the backend when no initial value is given", async () => {
     invoke.mockImplementation(async (cmd: string) => (cmd === "settings_get" ? { ...DEFAULT_SETTINGS, theme: "warm" } : null));
     render(
