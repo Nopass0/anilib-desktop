@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {captureReady, independentSettingsMatch, localBase, phaseValues, rangeRendered, readyTarget, settingsEntryFlags, settingsRoute, sliderMatches, target} from './probe.mjs';
+import {captureReady, independentSettingsMatch, localBase, phaseValues, rangeRendered, readyTarget, settingsEntryFlags, settingsRoute, sliderMatches, splashSettled, target} from './probe.mjs';
 
 const port = 38471;
 const valid = {type:'page',url:'http://tauri.localhost/#/settings',
@@ -89,9 +89,26 @@ test('range and own title must both participate in layout and be CSS-visible', (
 });
 
 
+test('startup splash hide class alone cannot certify a native capture', () => {
+  const node = (hidden=true, aria='true') => ({
+    classList:{contains:key=>key==='hide' && hidden},
+    getAttribute:key=>key==='aria-hidden' ? aria : null,
+  });
+  const complete={visibility:'hidden',opacity:'0',pointerEvents:'none'};
+  const valid=node();
+  assert.equal(splashSettled([valid],()=>complete),true);
+  for (const invalid of [[],[valid,valid],[node(false)],[node(true,'false')]]) {
+    assert.equal(splashSettled(invalid,()=>complete),false);
+  }
+  for (const changed of [{visibility:'visible'}, {opacity:'0.6'}, {opacity:'0.01'},
+    {opacity:0}, {pointerEvents:'auto'}]) {
+    assert.equal(splashSettled([valid],()=>({...complete,...changed})),false);
+  }
+});
+
 test('capture phases are read-only and require all fixed guest/top readiness flags', () => {
   for (const phase of ['capture','capture-check']) assert.deepEqual(phaseValues(phase),{before:3,after:3});
-  const ready={route:true,title:true,guest:true,top:true,fonts:true,unobstructed:true};
+  const ready={route:true,title:true,guest:true,top:true,fonts:true,unobstructed:true,splashSettled:true};
   assert.equal(captureReady(ready),true);
   for (const key of Object.keys(ready)) for (const value of [false,undefined,'true']) {
     assert.equal(captureReady({...ready,[key]:value}),false);

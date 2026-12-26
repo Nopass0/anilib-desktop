@@ -187,8 +187,20 @@ export function independentSettingsMatch(value) {
     && sliderMatches(value.cache, 17, 2, 100) && sliderMatches(value.seek, 13, 2, 60);
 }
 
+// A hide class begins the CSS transition; it does not prove that the
+// startup overlay has finished painting. Require the actual computed end
+// state on both sides of the native capture.
+export function splashSettled(nodes, style = getComputedStyle) {
+  if (nodes.length !== 1) return false;
+  const node = nodes[0];
+  const computed = style(node);
+  return node.classList.contains('hide') && node.getAttribute('aria-hidden') === 'true'
+    && computed.visibility === 'hidden' && computed.opacity === '0'
+    && computed.pointerEvents === 'none';
+}
+
 export function captureReady(value) {
-  return ['route', 'title', 'guest', 'top', 'fonts', 'unobstructed']
+  return ['route', 'title', 'guest', 'top', 'fonts', 'unobstructed', 'splashSettled']
     .every(key => value?.[key] === true);
 }
 
@@ -328,6 +340,7 @@ async function probe(port, phase, geometryPath, layoutPath) {
       const readCapture = () => evalValue(call, `(() => {
         const route = ${settingsRoute.toString()};
         const rendered = ${rangeRendered.toString()};
+        const settled = ${splashSettled.toString()};
         const pages=document.querySelectorAll('main#page');
         const settings=document.querySelectorAll('main#page .settings');
         const titles=document.querySelectorAll('main#page .settings h1.h1');
@@ -343,6 +356,7 @@ async function probe(port, phase, geometryPath, layoutPath) {
           top:!!(page && tr && pr && page.scrollTop===0 && page.scrollLeft===0 && window.scrollY===0 && window.scrollX===0
             && tr.top>=pr.top-1 && tr.bottom<=Math.min(pr.bottom,window.innerHeight)+1),
           fonts:document.fonts.status==='loaded',
+          splashSettled:settled(document.querySelectorAll('.splash')),
           unobstructed:!document.querySelector('.onb-backdrop[aria-modal="true"],.splash:not(.hide),[role="dialog"][aria-modal="true"]')};
       })()`);
       await until(readCapture, captureReady, 'owned guest Settings top');
